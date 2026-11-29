@@ -27,7 +27,7 @@ function createFtEventCalculator() {
       <div class="expo-fields">
         <label>기본 이벤트 E₁ 고장률 λ₁ (1/h)<input name="lambda1" type="text" value="1e-8" spellcheck="false" required></label>
         <label>기본 이벤트 E₂ 고장률 λ₂ (1/h)<input name="lambda2" type="text" value="2e-8" spellcheck="false" required></label>
-        <label>임무 시간 t (h)<input name="t" type="text" value="1000" spellcheck="false" required></label>
+        <label>임무 시간 t (h)<input name="t" readonly type="text" spellcheck="false" required></label>
       </div>
       <div class="expo-actions">
         <button type="submit">계산</button>
@@ -166,6 +166,11 @@ function createFtEventCalculator() {
     event.preventDefault();
     calculate();
   });
-  calculate();
+  panel.refreshMissionTime = time => {
+    if (form.elements.t.value === String(time)) return;
+    form.elements.t.value = time;
+    calculate();
+  };
+  panel.refreshMissionTime(SysmlModel.missionTime());
   return panel;
 }

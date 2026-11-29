@@ -74,12 +74,37 @@ function createRateSettings(user, projectData) {
   select.onchange=()=>{
     if (!projectData.write('rateUnit', select.value)) {note.textContent='단위를 저장할 수 없습니다.';}
   };
-  label.append(select); panel.append(label,note); return panel;
+  const timeForm=missionNode('form');
+  const timeLabel=missionNode('label','미션 타임 t (h) ');
+  const time=missionNode('input');
+  Object.assign(time,{type:'number',min:0,step:'any',required:true});
+  time.value=SysmlModel.missionTime({missionTime:projectData.read('missionTime')});
+  const save=missionNode('button','미션 타임 저장');
+  const status=missionNode('output');
+  status.setAttribute('role','status');
+  timeForm.onsubmit=event=>{
+    event.preventDefault();
+    if (!Number.isFinite(time.valueAsNumber) || !time.checkValidity()) return;
+    status.textContent=projectData.write('missionTime', time.valueAsNumber)
+      ? '미션 타임을 저장했습니다.' : '미션 타임을 저장할 수 없습니다.';
+  };
+  time.oninput=()=>{status.textContent='';};
+  timeLabel.append(time);
+  timeForm.append(timeLabel,save,status);
+  label.append(select);
+  panel.append(label,note,timeForm);
+  return panel;
+}
+function readMissionProfiles(user, stored) {
+  if (stored) return stored;
+  try {
+    const legacy=JSON.parse(localStorage.getItem('weblambda.mission.v1.'+user));
+    if (Array.isArray(legacy?.profiles) && legacy.profiles.length) return legacy;
+  } catch {}
+  return {profiles:profileExamples(),selected:0};
 }
 function createMissionProfile(user, projectData) {
-  const key='weblambda.mission.v1.'+user;
-  const stored=projectData.read('mission') ?? JSON.parse(localStorage.getItem(key) || 'null');
-  const state=stored ? structuredClone(stored) : {profiles:profileExamples(),selected:0};
+  const state=structuredClone(readMissionProfiles(user, projectData.read('mission')));
   const panel=missionNode('section');
   panel.className='mission-editor';
   function save() {

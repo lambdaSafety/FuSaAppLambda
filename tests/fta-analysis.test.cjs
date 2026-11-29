@@ -18,7 +18,8 @@ function tree(type, missionTime) {
   const connectors = [['a', 'middle'], ['middle', 'gate'], ['b', 'gate'], ['c', 'gate'], ['gate', 'top']]
     .map(([sourceId, targetId]) => ({ sourceId, targetId }));
   const project = model.createProject();
-  project.diagrams = [{ id: 'fta', name: 'FTA', missionTime, nodes, connectors }];
+  project.workspaceData.missionTime = missionTime;
+  project.diagrams = [{ id: 'fta', name: 'FTA', nodes, connectors }];
   return model.normalizeProject(project).diagrams[0];
 }
 
@@ -76,7 +77,7 @@ test('SysML drop retains a missing mode rate and names the event during evaluati
 
 test('legacy events get a default rate and gate CDF and PDF propagate to the TLE', () => {
   const rate = 0.00001;
-  const time = 1000;
+  const time = 8000;
   const survival = Math.exp(-rate * time);
   const p = 1 - survival;
   const f = rate * survival;
@@ -85,7 +86,7 @@ test('legacy events get a default rate and gate CDF and PDF propagate to the TLE
     ['and', p ** 3, 3 * f * p ** 2],
     ['voting', 3 * p ** 2 - 2 * p ** 3, 6 * f * p * survival]
   ]) {
-    const diagram = tree(type, 10000);
+    const diagram = tree(type);
     assert.equal(diagram.nodes[0].failureRate, rate);
     assert.equal(diagram.missionTime, time);
     const result = evaluateFaultTree(diagram);
@@ -96,6 +97,16 @@ test('legacy events get a default rate and gate CDF and PDF propagate to the TLE
     near(result.get('top').probability, probability);
     near(result.get('top').frequency, frequency);
   }
+});
+
+test('saved project mission time overrides existing tree times', () => {
+  const project = model.createProject();
+  project.diagrams = [tree('or', 10000)];
+  project.workspaceData.missionTime = 2500.5;
+  const restored = model.normalizeProject(JSON.parse(JSON.stringify(project)));
+  assert.equal(restored.workspaceData.missionTime, 2500.5);
+  assert.equal(restored.diagrams[0].missionTime, 2500.5);
+  near(evaluateFaultTree(restored.diagrams[0]).get('a').probability, -Math.expm1(-0.00001 * 2500.5));
 });
 
 test('zero rates, impossible thresholds and repeated inputs are handled explicitly', () => {
@@ -118,7 +129,7 @@ test('minimal cut sets for two-input OR and AND and three-input voting', () => {
     ['and', ['a,b']],
     ['voting', ['a,b', 'a,c', 'b,c']]
   ]) {
-    const diagram = tree(type);
+    const diagram = tree(type, 1000);
     if (type !== 'voting') {
       diagram.nodes = diagram.nodes.filter(node => node.id !== 'c');
       diagram.connectors = diagram.connectors.filter(edge => edge.sourceId !== 'c');
@@ -134,7 +145,7 @@ test('minimal cut sets for two-input OR and AND and three-input voting', () => {
 });
 
 test('mixed probability models feed the top event and cut set', () => {
-  const diagram = tree('and');
+  const diagram = tree('and', 1000);
   Object.assign(diagram.nodes[0], { probabilityModel: 'fixed', probability: 0.2 });
   Object.assign(diagram.nodes[1], { probabilityModel: 'derived', derivedPercent: 25 });
   const result = evaluateFaultTree(diagram);
@@ -150,7 +161,7 @@ test('mixed probability models feed the top event and cut set', () => {
 });
 
 test('repair and monitoring reuse the reliability probability and entry frequency conventions', () => {
-  const diagram = tree('or');
+  const diagram = tree('or', 1000);
   const [repair, monitoring] = diagram.nodes;
   Object.assign(repair, { exponentialMode: 'repair', failureRate: 0.001, repairRate: 0.004 });
   Object.assign(monitoring, { exponentialMode: 'monitoring', failureRate: 0.002, inspectionInterval: 250 });

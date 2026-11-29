@@ -1,10 +1,12 @@
 const requirementModel = typeof module !== 'undefined' && module.exports ? require('./req-model.js') : ReqModel;
 
 const markovProjectModel = typeof module !== 'undefined' && module.exports ? require('./markov-model.js') : MarkovModel;
+const handbookModel = typeof module !== 'undefined' && module.exports ? require('./iec-61709.js') : Iec61709;
 
 const SysmlModel = (() => {
   const schemaVersion = 1;
-  const faultTreeMissionTime = 1000;
+  const defaultMissionTime = 8000;
+  const missionTime = workspaceData => workspaceData?.missionTime ?? defaultMissionTime;
   const faultTreeProbabilityModels = Object.freeze({
     fixed: 'Fixed probability',
     derived: 'Time independent derived probability',
@@ -143,8 +145,28 @@ const SysmlModel = (() => {
   function failureModeFit(model, mode) {
     if (mode.type !== 'failure' || mode.failurePercent == null) return null;
     const owner = model.nodes.find(node => node.id === mode.parentId);
-    if (!ownsFailureDistribution(owner) || owner.predictedFit == null) return null;
-    return owner.predictedFit * (mode.failurePercent / 100);
+    const fit = predictedFailureFit(owner);
+    return fit == null ? null : fit * (mode.failurePercent / 100);
+  }
+
+  function predictedFailureFit(item) {
+    if (!ownsFailureDistribution(item)) return null;
+    if (item.failureRateSource !== 'handbook') return item.predictedFit ?? null;
+    return item.handbookSettings?.fit ?? null;
+  }
+
+  function normalizeHandbookSettings(raw) {
+    const settings = {
+      handbook: typeof raw.handbook === 'string' ? raw.handbook.trim().slice(0, limits.maxNameLength) : '',
+      missionProfile: typeof raw.missionProfile === 'string' ? raw.missionProfile : ''
+    };
+    try {
+      const result = handbookModel.calculate(raw.modelId, raw.inputs);
+      return { ...settings, modelId: raw.modelId, inputs: result.inputs, fit: result.fit,
+        referenceSource: typeof raw.referenceSource === 'string' ? raw.referenceSource.slice(0, limits.maxTextLength) : '' };
+    } catch {
+      return settings;
+    }
   }
 
   function optionalFailureValue(value, max, message) {
@@ -168,6 +190,66 @@ const SysmlModel = (() => {
     };
     model.nodes.push(node);
     return node;
+  }
+
+  const guidewordColumns = Object.freeze({
+    'No / Not': 'Loss of Activation',
+    More: 'Incorrect Activation – More than requested',
+    Less: 'Incorrect Activation – Less than requested',
+    Reverse: 'Incorrect Activation – Opposite Direction',
+    'Unintended Activation': 'Unintended Activation (when none was requested)',
+    'Output Stuck at a Value': 'Output Stuck at a Value'
+  });
+  const guidewords = Object.freeze([...Object.keys(guidewordColumns), 'As well as', 'Part of', 'Other than']);
+
+  function createGuidewordWorksheet(project, modelId) {
+    assert(getModel(project, modelId), '분석할 SysML 모델을 선택하세요.');
+    const worksheets = project.workspaceData.guidewordWorksheets ??= [];
+    if (!worksheets.some(sheet => sheet.modelId === modelId)) {
+      worksheets.push({ modelId, excludePorts: true });
+    }
+    return modelId;
+  }
+
+  function setGuidewordPortExclusion(project, modelId, excludePorts) {
+    const sheet = project.workspaceData.guidewordWorksheets?.find(entry => entry.modelId === modelId);
+    assert(sheet && getModel(project, modelId), '가이드워드 워크시트를 먼저 추가하세요.');
+    sheet.excludePorts = excludePorts !== false;
+    return true;
+  }
+
+  function guidewordRows(project, modelId) {
+    const model = getModel(project, modelId);
+    const sheet = project.workspaceData.guidewordWorksheets?.find(entry => entry.modelId === modelId);
+    if (!model || !sheet) return [];
+    const failures = new Map();
+    for (const node of model.nodes.filter(isFailureNode)) {
+      if (!failures.has(node.parentId)) failures.set(node.parentId, []);
+      failures.get(node.parentId).push(node);
+    }
+    const parents = new Map([...model.nodes, ...model.connectors].map(item => [item.id, item]));
+    return model.nodes.filter(node => node.type === 'element' || node.type === 'function' ||
+      (!sheet.excludePorts && node.type === 'port')).map(node => {
+      const context = [];
+      for (let owner = parents.get(node.parentId); owner; owner = parents.get(owner.parentId)) {
+        if (owner.name) context.unshift(owner.name);
+      }
+      return {
+        id: node.id, type: node.type, name: node.name, scope: context.join(' › '),
+        failures: (failures.get(node.id) ?? []).map(({ id, type, name, text, guideword }) => ({ id, type, name, text, guideword }))
+      };
+    });
+  }
+
+  function addGuidewordFailure(project, modelId, targetId, details) {
+    const target = guidewordRows(project, modelId).find(row => row.id === targetId);
+    assert(target, '이 워크시트에 포함된 분석 대상을 선택하세요.');
+    assert(guidewords.includes(details.guideword), '가이드워드를 선택하세요.');
+    const failureName = name(details.name, '고장 이름');
+    const description = text(details.text ?? '', limits.maxTextLength, '편차 설명').trim();
+    const node = addNode(getModel(project, modelId), target.type === 'function' ? 'malfunction' : 'failure', targetId);
+    Object.assign(node, { name: failureName, text: description, guideword: details.guideword });
+    return node.id;
   }
 
   function portPosition(owner, port, side, offset) {
@@ -233,6 +315,52 @@ const SysmlModel = (() => {
     if (![a, b].every(id => ['element', 'port'].includes(model.nodes.find(node => node.id === id)?.type))) return false;
     return model.connectors.some(edge => edge.relation !== 'dependency' &&
       ((edge.sourceId === a && edge.targetId === b) || (edge.sourceId === b && edge.targetId === a)));
+  }
+
+  function isFailureNode(node) {
+    return node?.type === 'failure' || node?.type === 'malfunction';
+  }
+
+  function failureNet(model, id) {
+    const nodes = new Map(model.nodes.filter(isFailureNode).map(node => [node.id, node]));
+    const incoming = new Map();
+    const outgoing = new Map();
+    for (const edge of model.connectors) {
+      if (edge.relation !== 'dependency' || !nodes.has(edge.sourceId) || !nodes.has(edge.targetId)) continue;
+      if (!incoming.has(edge.targetId)) incoming.set(edge.targetId, []);
+      if (!outgoing.has(edge.sourceId)) outgoing.set(edge.sourceId, []);
+      incoming.get(edge.targetId).push(edge);
+      outgoing.get(edge.sourceId).push(edge);
+    }
+
+    function distances(index, endpoint) {
+      const visited = new Map([[id, 0]]);
+      const queue = [id];
+      for (let i = 0; i < queue.length; i++) {
+        const current = queue[i];
+        for (const edge of index.get(current) ?? []) {
+          const neighbor = edge[endpoint];
+          if (visited.has(neighbor)) continue;
+          visited.set(neighbor, visited.get(current) + 1);
+          queue.push(neighbor);
+        }
+      }
+      return visited;
+    }
+
+    const causes = distances(incoming, 'sourceId');
+    const effects = distances(outgoing, 'targetId');
+    const entries = [...nodes.values()].filter(node => causes.has(node.id) || effects.has(node.id));
+    const layers = entries.map(node => {
+      const before = causes.get(node.id) ?? Infinity;
+      const after = effects.get(node.id) ?? Infinity;
+      return { node, layer: node.id === id ? 0 : before <= after ? -before : after };
+    });
+    return {
+      layers, causes: incoming.get(id) ?? [], effects: outgoing.get(id) ?? [],
+      edges: entries.flatMap(node => (outgoing.get(node.id) ?? []).filter(edge =>
+        causes.has(edge.targetId) || effects.has(edge.targetId)))
+    };
   }
 
   function connect(model, sourceId, targetId, parentId = null, relation = 'connector') {
@@ -332,11 +460,14 @@ const SysmlModel = (() => {
       id: id(raw.id),
       type: raw.type,
       ...(ownsFailureDistribution(raw) ? {
-        predictedFit: optionalFailureValue(raw.predictedFit, Infinity, '예측 고장률은 0 FIT 이상으로 입력하세요.')
+        predictedFit: optionalFailureValue(raw.predictedFit, Infinity, '예측 고장률은 0 FIT 이상으로 입력하세요.'),
+        ...(raw.failureRateSource === 'handbook' ? { failureRateSource: 'handbook' } : {}),
+        ...(raw.handbookSettings ? { handbookSettings: normalizeHandbookSettings(raw.handbookSettings) } : {})
       } : {}),
       ...(raw.type === 'failure' ? {
         failurePercent: optionalFailureValue(raw.failurePercent, 100, '고장 비율은 0~100% 범위로 입력하세요.')
       } : {}),
+      ...(isFailureNode(raw) && guidewords.includes(raw.guideword) ? { guideword: raw.guideword } : {}),
       ...(port ? { direction, dock: raw.dock ? {
         side: ['top', 'right', 'bottom', 'left'].includes(raw.dock.side) ? raw.dock.side : 'right',
         offset: number(raw.dock.offset, 0, 1)
@@ -444,6 +575,35 @@ const SysmlModel = (() => {
     return model;
   }
 
+  const collectionTypes = Object.freeze({
+    events: Object.freeze(['Hazard', 'Failure mode', 'Malfunction']),
+    measures: Object.freeze(['Prevention measure', 'Detection measure', 'Safety mechanism', 'Cybersecurity Mechanism'])
+  });
+
+  function normalizeCollections(raw) {
+    const groups = { events: [], measures: [] };
+    const seen = new Set();
+    for (const [key, types] of Object.entries(collectionTypes)) {
+      const entries = Array.isArray(raw?.[key]) ? raw[key] : [];
+      for (const entry of entries) {
+        if (!types.includes(entry?.type) || typeof entry.id !== 'string' || !entry.id || seen.has(entry.id) ||
+            typeof entry.name !== 'string' || !entry.name.trim()) continue;
+        const item = {
+          id: entry.id, type: entry.type, name: entry.name.trim().slice(0, limits.maxNameLength),
+          description: typeof entry.description === 'string' ? entry.description.trim().slice(0, limits.maxTextLength) : '',
+          source: typeof entry.source === 'string' ? entry.source.trim().slice(0, limits.maxTextLength) : ''
+        };
+        if (key === 'measures') {
+          const eventIds = new Set(groups.events.map(event => event.id));
+          item.eventIds = Array.isArray(entry.eventIds) ? [...new Set(entry.eventIds.filter(id => eventIds.has(id)))] : [];
+        }
+        groups[key].push(item);
+        seen.add(item.id);
+      }
+    }
+    return groups;
+  }
+
   function normalizeWorkspaceData(raw) {
     raw ??= {};
     const data = {};
@@ -456,7 +616,9 @@ const SysmlModel = (() => {
       data.mission = structuredClone(raw.mission);
     }
     if (raw.markov !== undefined) data.markov = markovProjectModel.normalize(raw.markov);
+    if (raw.collections !== undefined) data.collections = normalizeCollections(raw.collections);
     if (['FIT', '고장 / 10⁶ h', '고장 / h'].includes(raw.rateUnit)) data.rateUnit = raw.rateUnit;
+    if (Number.isFinite(raw.missionTime) && raw.missionTime >= 0) data.missionTime = raw.missionTime;
     return data;
   }
 
@@ -482,6 +644,16 @@ const SysmlModel = (() => {
     const models = raw.models.map(normalizeModel);
     const ids = new Set(models.map(model => model.id));
     assert(ids.size === models.length, '같은 모델 ID가 프로젝트에 중복되어 있습니다.');
+    const workspaceData = normalizeWorkspaceData(raw.workspaceData);
+    if (Array.isArray(raw.workspaceData?.guidewordWorksheets)) {
+      const sheets = new Map();
+      for (const sheet of raw.workspaceData.guidewordWorksheets) {
+        if (ids.has(sheet?.modelId) && !sheets.has(sheet.modelId)) {
+          sheets.set(sheet.modelId, { modelId: sheet.modelId, excludePorts: sheet.excludePorts !== false });
+        }
+      }
+      workspaceData.guidewordWorksheets = [...sheets.values()];
+    }
     return {
       schemaVersion,
       id: raw.id,
@@ -489,10 +661,10 @@ const SysmlModel = (() => {
       revision,
       activeModelId: ids.has(raw.activeModelId) ? raw.activeModelId : models[0]?.id ?? null,
       requirements: requirementModel.normalize(raw.requirements),
-      workspaceData: normalizeWorkspaceData(raw.workspaceData),
+      workspaceData,
       diagrams: (raw.diagrams ?? []).map((diagram, index) => ({
         id: id(diagram.id), name: name(requirementModel.isPlaceholderName(diagram.name) ? `FTA ${index + 1}` : diagram.name, 'FTA 이름'),
-        missionTime: faultTreeMissionTime,
+        missionTime: missionTime(workspaceData),
         connectors: (diagram.connectors ?? []).map(edge => {
           const endpoints = [edge.sourceId, edge.targetId];
           assert(edge.sourceId !== edge.targetId && endpoints.every(key => diagram.nodes.some(n => n.id === key)), 'FTA 연결점을 확인하세요.');
@@ -560,7 +732,7 @@ const SysmlModel = (() => {
     }
 
     function appendEvent(item, x, y, parent) {
-      const fit = item.type === 'failure' ? failureModeFit(model, item) : item.predictedFit;
+      const fit = item.type === 'failure' ? failureModeFit(model, item) : predictedFailureFit(item);
       return append('event', item.name, x, y, parent, {
         source: { modelId: model.id, nodeId: item.id },
         failureRate: fit == null ? null : fit * 1e-9
@@ -651,11 +823,12 @@ const SysmlModel = (() => {
   }
 
   return Object.freeze({
-    schemaVersion, limits, types, modelKinds, faultTreeMissionTime, faultTreeProbabilityModels, faultTreeExponentialModes,
-    newId, createProject, normalizeProject, projectTitle, contentStamp,
+    schemaVersion, limits, types, modelKinds, missionTime, faultTreeProbabilityModels, faultTreeExponentialModes,
+    newId, createProject, normalizeProject, projectTitle, contentStamp, collectionTypes, normalizeCollections,
+    guidewordColumns, createGuidewordWorksheet, setGuidewordPortExclusion, guidewordRows, addGuidewordFailure,
     getModel, addModel, renameModel, removeModel, allowedTypes, addNode, moveNode, parentOptions, setParent,
-    ownsFailureDistribution, ownedFailureModes, failureModeFit,
-    connect, duplicateConnection, removeItem, arrange, arrangeFaultTree, addFaultTreeSource, createHistory
+    ownsFailureDistribution, ownedFailureModes, failureModeFit, predictedFailureFit,
+    connect, duplicateConnection, isFailureNode, failureNet, removeItem, arrange, arrangeFaultTree, addFaultTreeSource, createHistory
   });
 })();
 

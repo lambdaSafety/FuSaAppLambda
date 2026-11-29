@@ -34,7 +34,7 @@ function createFtMetricPanel({ model, metrics, guides, details, footTitle, footT
       <label><span data-first></span><input name="first" value="0.001"></label>
       <label>수리율 μ (1/h)<input name="mu" value="0.01"></label>
       <label>고장률 λ₂ (1/h)<input name="lambda2" value="0.001"></label>
-      <label>임무 시간 T (h)<input name="t" value="1000"></label></div>
+      <label>임무 시간 T (h)<input name="t" readonly></label></div>
       <div class="expo-actions"><button>계산</button><p role="status" class="expo-status"></p></div></form>
     <section class="expo-card"><h2 data-model></h2><p data-guide></p><p data-event></p></section>
     <div class="repair-metrics">${metrics.map(m => `<section class="expo-card repair-metric">
@@ -92,6 +92,11 @@ function createFtMetricPanel({ model, metrics, guides, details, footTitle, footT
   form.addEventListener('input', () => { updateFields(); status.textContent = '계산을 누르면 결과와 그래프가 갱신됩니다.'; });
   form.addEventListener('submit', event => { event.preventDefault(); calculate(); });
   updateFields();
-  calculate();
+  panel.refreshMissionTime = time => {
+    if (form.elements.t.value === String(time)) return;
+    form.elements.t.value = time;
+    calculate();
+  };
+  panel.refreshMissionTime(SysmlModel.missionTime());
   return panel;
 }

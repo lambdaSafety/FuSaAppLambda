@@ -108,7 +108,6 @@ function createMarkovEditor(userId, projectData) {
       const next = MarkovModel.create(title);
       for (let i = 0; i < n; i++) MarkovModel.addComponent(next, null, `요소 ${i + 1}`);
       if (key === 'monitored') {
-        next.horizon = 168;
         const up = MarkovModel.addState(next, '작동');
         const latent = MarkovModel.addState(next, '잠재 위험 고장', 'dangerous');
         const isolated = MarkovModel.addState(next, '검출·격리', 'safe');
@@ -334,7 +333,7 @@ function createMarkovEditor(userId, projectData) {
         ? '동일한 검사 주기가 반복될 때 첫 고장·복구 평균을 계산합니다. 검사 주기 모델에서 정상상태 지표는 표시하지 않습니다.'
         : '검사 주기가 서로 다르면 임무 구간 지표만 계산합니다.')
       : '최초 고장 분석은 불능 상태를 흡수 상태로 처리합니다. 정상상태 지표는 유일한 정상상태 해가 있을 때 표시합니다.';
-    results.append(el('h2', '', '분석 결과 · ' + current.horizon + ' h'), el('p', '', notes),
+    results.append(el('h2', '', '분석 결과 · ' + result.horizon + ' h'), el('p', '', notes),
       el('p', '', '고장 시간 분위수는 조회 구간 안에서 선형 보간한 값입니다. 표본 곡선에서 도달하지 않은 분위수는 산출 불가로 표시합니다.'), stats,
       el('p', '', '초록 가용도 · 빨강 최초 고장 확률 · 갈색 PFD · 파랑 정비도'), chart(result.series));
     const table = el('table', 'markov-table');
@@ -377,7 +376,8 @@ function createMarkovEditor(userId, projectData) {
         id => { modelId = id; selected = null; linking = false; linkSource = null; });
     }, { className: 'sysml-delete' }));
     const settings = el('div', 'markov-fields');
-    field(settings, '임무 시간 (h)', number(current.horizon, value => update(draft => { draft.horizon = value; }, undefined, false)));
+    const mission = el('output', '', String(SysmlModel.missionTime({missionTime: projectData.read('missionTime')})));
+    field(settings, '임무 시간 (h)', mission);
     field(settings, '기본 검사 간격 (h)', number(current.interval, value => update(draft => { draft.interval = value; }, undefined, false)));
     const down = current.states.filter(state => !MarkovModel.isUp(state));
     field(settings, '정비도 시작 상태', pick([['', '첫 번째 불능 상태'], ...down.map(state => [state.id, state.title])],
@@ -391,7 +391,12 @@ function createMarkovEditor(userId, projectData) {
       setStatus(linking ? '출발 상태와 도착 상태를 차례대로 선택하세요.' : '');
       draw();
     }), button('분석 실행', () => {
-      try { result = MarkovAnalysis.analyze(model()); setStatus(''); renderResults(model()); }
+      try {
+        const analysisModel = { ...model(), horizon: SysmlModel.missionTime({missionTime: projectData.read('missionTime')}) };
+        result = MarkovAnalysis.analyze(analysisModel);
+        setStatus('');
+        renderResults(analysisModel);
+      }
       catch (error) { result = null; results.replaceChildren(); setStatus(error.message); }
     }, { className: 'sysml-primary' }));
     const grid = el('div', 'markov-grid');

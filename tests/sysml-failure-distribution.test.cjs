@@ -38,6 +38,19 @@ test('element and port allocate their own FIT to direct failure modes across sav
   assert.deepEqual(fits(), [25.625, 99.375, 0]);
   history.redo();
   assert.deepEqual(fits(), [null, 99.375, 0]);
+
+  history.apply(draft => {
+    const owner = sysml.getModel(draft).nodes[0];
+    owner.failureRateSource = 'handbook';
+    owner.handbookSettings = { handbook: 'IEC 61709', missionProfile: 'Motor Control' };
+  });
+  const restored = sysml.getModel(sysml.normalizeProject(JSON.parse(JSON.stringify(history.value))));
+  assert.equal(restored.nodes[0].failureRateSource, 'handbook');
+  assert.deepEqual(restored.nodes[0].handbookSettings, { handbook: 'IEC 61709', missionProfile: 'Motor Control' });
+  assert.equal(restored.nodes[0].predictedFit, 125);
+  assert.deepEqual(fits(), [null, null, 0]);
+  history.undo();
+  assert.deepEqual(fits(), [null, 99.375, 0]);
   assert.throws(() => history.apply(draft => { sysml.getModel(draft).nodes[2].failurePercent = 101; }), /0~100%/);
   assert.throws(() => history.apply(draft => { sysml.getModel(draft).nodes[0].predictedFit = -1; }), /0 FIT/);
 });

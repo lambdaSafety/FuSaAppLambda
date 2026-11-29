@@ -35,7 +35,7 @@ function createExpoCalculator({ selectModel = false } = {}) {
       <div class="expo-fields">
         ${modelField}
         <label>고장률 λ (1/h)<input name="lambda" type="text" value="1e-8" spellcheck="false" required></label>
-        <label>임무 시간 t (h)<input name="t" type="text" value="1000" spellcheck="false" required></label>
+        <label>임무 시간 t (h)<input name="t" readonly type="text" spellcheck="false" required></label>
         <label>수리율 μ (1/h)<input name="mu" type="text" value="0.1" spellcheck="false" required></label>
         <label>검사 주기 τ (h)<input name="tau" type="text" value="340" spellcheck="false" required></label>
       </div>
@@ -125,6 +125,11 @@ function createExpoCalculator({ selectModel = false } = {}) {
     });
     updateVisibleFields();
   }
-  calculate();
+  panel.refreshMissionTime = time => {
+    if (form.elements.t.value === String(time)) return;
+    form.elements.t.value = time;
+    calculate();
+  };
+  panel.refreshMissionTime(SysmlModel.missionTime());
   return panel;
 }

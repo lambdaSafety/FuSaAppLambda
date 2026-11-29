@@ -21,7 +21,7 @@ function sysmlButton(label, action, { icon, className, iconOnly } = {}) {
   return button;
 }
 
-function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection }) {
+function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection, missionProfiles }) {
   const { types, modelKinds, limits } = SysmlModel;
   const element = sysmlElement('section', 'sysml-editor');
   const toolbar = sysmlElement('div', 'sysml-editor-toolbar');
@@ -49,6 +49,59 @@ function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection })
   workHeader.append(canvasHeading, canvasStatus);
 
   const sidebar = sysmlElement('aside', 'sysml-properties');
+  const splitter = sysmlElement('div', 'sysml-palette-splitter');
+  splitter.tabIndex = 0;
+  splitter.setAttribute('role', 'separator');
+  splitter.setAttribute('aria-orientation', 'vertical');
+  splitter.setAttribute('aria-label', '팔레트 및 속성 폭');
+  splitter.title = '드래그하거나 ← → 키로 폭 조절';
+  const widthKey = 'weblambda.sysml.palette-width';
+  const minWidth = 176;
+  const maxWidth = 448;
+  const maxVisibleWidth = () => Math.max(minWidth, Math.min(maxWidth, Math.floor(panes.clientWidth * .55)));
+  let paletteWidth = 240;
+  try {
+    const storedWidth = Number(localStorage.getItem(widthKey));
+    if (Number.isFinite(storedWidth) && storedWidth >= minWidth) paletteWidth = Math.min(maxWidth, storedWidth);
+  } catch {}
+  function showPaletteWidth(width) {
+    paletteWidth = width;
+    panes.style.setProperty('--sysml-palette-width', width + 'px');
+    splitter.setAttribute('aria-valuenow', String(width));
+  }
+  function savePaletteWidth() {
+    try { localStorage.setItem(widthKey, String(paletteWidth)); } catch {}
+  }
+  function resizePalette(width) {
+    showPaletteWidth(Math.max(minWidth, Math.min(maxVisibleWidth(), Math.round(width))));
+  }
+  splitter.setAttribute('aria-valuemin', String(minWidth));
+  splitter.setAttribute('aria-valuemax', String(maxWidth));
+  showPaletteWidth(paletteWidth);
+  let drag;
+  splitter.onpointerdown = event => {
+    if (event.button !== 0 || drag) return;
+    drag = { pointer: event.pointerId, x: event.clientX, width: sidebar.getBoundingClientRect().width };
+    splitter.focus();
+    splitter.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  };
+  splitter.onpointermove = event => {
+    if (drag?.pointer === event.pointerId) resizePalette(drag.width + drag.x - event.clientX);
+  };
+  splitter.onlostpointercapture = event => {
+    if (drag?.pointer !== event.pointerId) return;
+    drag = null;
+    savePaletteWidth();
+  };
+  splitter.onkeydown = event => {
+    const width = sidebar.getBoundingClientRect().width;
+    const sizes = { ArrowLeft: width + 16, ArrowRight: width - 16, Home: minWidth, End: maxVisibleWidth() };
+    if (!Object.hasOwn(sizes, event.key)) return;
+    event.preventDefault();
+    resizePalette(sizes[event.key]);
+    savePaletteWidth();
+  };
   const palette = sysmlElement('div', 'sysml-palette');
   const paletteHeader = sysmlElement('div', 'sysml-pane-heading');
   paletteHeader.append(sysmlElement('h3', '', '팔레트'));
@@ -96,7 +149,7 @@ function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection })
     onCanvasMenu: showMenu
   });
   workArea.append(workHeader, canvas.element);
-  panes.append(workArea, sidebar);
+  panes.append(workArea, splitter, sidebar);
   element.append(toolbar, panes, menu);
 
   function setMessage(text) {
@@ -211,10 +264,11 @@ function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection })
   const paletteTypes = [...Object.keys(types), ...Object.keys(edgeLabels)];
   for (const type of paletteTypes) {
     const label = edgeLabels[type] ?? types[type].label;
-    const item = sysmlButton(label, () => {
+    const item = sysmlButton('', () => {
       if (type in edgeLabels) startLink(selectedNodeId(), selection?.id ?? null, type);
       else createNode(type, selection?.id ?? null, newPoint(types[type]), true);
     }, { icon: type });
+    item.append(sysmlElement('span', 'sysml-palette-label', label));
     item.draggable = true;
     item.title = `${label} 추가 · 클릭하거나 캔버스로 끌어 놓기`;
     item.addEventListener('dragstart', (event) => setSysmlDragData(event, { kind: 'palette', type }));
@@ -234,6 +288,9 @@ function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection })
       menu.append(button);
     };
     const itemId = edgeId ?? parentId;
+    if (!edgeId && SysmlModel.isFailureNode(model.nodes.find(node => node.id === itemId))) {
+      row('Failure Net', () => showFailureNet(itemId), 'dependency');
+    }
     for (const type of SysmlModel.allowedTypes(model, itemId)) {
       row(`${types[type].label} 추가`, () => createNode(type, itemId, point), type);
     }
@@ -282,6 +339,413 @@ function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection })
     edit((draft) => SysmlModel.removeItem(draft, id));
   }
 
+  function failureContext(node, items) {
+    const names = [];
+    for (let parent = items.get(node.parentId); parent; parent = items.get(parent.parentId)) {
+      if (parent.name) names.unshift(parent.name);
+    }
+    return names.join(' › ');
+  }
+
+  function showFailureNet(rootId) {
+    const dialog = sysmlElement('dialog', 'sysml-dialog failure-net-dialog');
+    const title = sysmlElement('h2', '', 'Failure Net');
+    title.id = 'sysml-failure-net-title';
+    dialog.setAttribute('aria-labelledby', title.id);
+    const viewport = sysmlElement('div', 'failure-net-viewport');
+    viewport.tabIndex = 0;
+    viewport.setAttribute('aria-label', '고장 원인과 결과 연결망');
+    const description = sysmlElement('p', 'sysml-prompt');
+    const actions = sysmlElement('div', 'sysml-actions');
+    actions.append(sysmlButton('닫기', () => dialog.close()));
+    dialog.append(title, description, viewport, actions);
+    const items = new Map([...model.nodes, ...model.connectors].map(item => [item.id, item]));
+
+    function draw(id) {
+      const net = SysmlModel.failureNet(model, id);
+      description.textContent = items.get(id).name + (net.edges.length
+        ? ' · 오른쪽 원인에서 왼쪽 결과로 흐릅니다. 고장을 선택하면 그 고장을 중심으로 다시 표시합니다.'
+        : ' · 연결된 원인 또는 결과가 없습니다.');
+      const columns = new Map();
+      for (const { node, layer } of net.layers) {
+        if (!columns.has(layer)) columns.set(layer, []);
+        columns.get(layer).push(node);
+      }
+      const layers = [...columns.keys()].sort((a, b) => b - a);
+      const maxRows = Math.max(...[...columns.values()].map(column => column.length));
+      const width = layers.length * 286 + 20;
+      const height = maxRows * 112 + 20;
+      const diagram = sysmlElement('div', 'failure-net-diagram');
+      Object.assign(diagram.style, { width: width + 'px', height: height + 'px' });
+      const points = new Map();
+      for (const [column, layer] of layers.entries()) {
+        const nodes = columns.get(layer);
+        nodes.forEach((node, index) => {
+          const x = column * 286 + 20;
+          const y = (maxRows - nodes.length) * 56 + index * 112 + 20;
+          points.set(node.id, { x, y });
+          const card = sysmlButton('', () => { draw(node.id); viewport.focus(); }, { className: 'failure-net-card' });
+          const context = failureContext(node, items);
+          card.title = [context, node.name].filter(Boolean).join(' › ');
+          card.setAttribute('aria-pressed', String(node.id === id));
+          Object.assign(card.style, { left: x + 'px', top: y + 'px' });
+          if (context) card.append(sysmlElement('span', 'failure-net-context', context));
+          const label = sysmlElement('strong', '', node.name);
+          label.prepend(createSysmlIcon(node.type));
+          card.append(label, sysmlElement('span', 'failure-net-context', types[node.type].label));
+          diagram.append(card);
+        });
+      }
+      function svg(tag, attrs) {
+        const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+        for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+        return el;
+      }
+      const arrows = svg('svg', { width, height, 'aria-hidden': 'true' });
+      const defs = svg('defs', {});
+      const marker = svg('marker', { id: 'failure-net-arrow', viewBox: '0 0 10 10',
+        refX: 9, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto' });
+      marker.append(svg('path', { d: 'M0 0L10 5L0 10Z', fill: '#516b7b' }));
+      defs.append(marker);
+      arrows.append(defs);
+      for (const edge of net.edges) {
+        const from = points.get(edge.sourceId);
+        const to = points.get(edge.targetId);
+        const offset = from.x > to.x ? 53 : 39;
+        const startY = from.y + offset;
+        const endY = to.y + offset;
+        let path;
+        if (from.x === to.x) {
+          const x = from.x + 220;
+          const targetY = startY === endY ? endY - 21 : endY;
+          path = `M ${x} ${startY} C ${x + 40} ${startY}, ${x + 40} ${targetY}, ${x} ${targetY}`;
+        } else {
+          const startX = from.x < to.x ? from.x + 220 : from.x;
+          const endX = from.x < to.x ? to.x : to.x + 220;
+          const middle = (startX + endX) / 2;
+          path = `M ${startX} ${startY} C ${middle} ${startY}, ${middle} ${endY}, ${endX} ${endY}`;
+        }
+        arrows.append(svg('path', { d: path, fill: 'none', stroke: '#516b7b',
+          'stroke-width': 1.7, 'marker-end': 'url(#failure-net-arrow)' }));
+      }
+      diagram.prepend(arrows);
+      viewport.replaceChildren(diagram);
+      const center = points.get(id);
+      viewport.scrollTo(center.x + 110 - viewport.clientWidth / 2, center.y + 42 - viewport.clientHeight / 2);
+    }
+
+    dialog.addEventListener('close', () => { dialog.remove(); restoreFocus?.focus(); }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+    draw(rootId);
+    viewport.focus({ preventScroll: true });
+  }
+
+  function renderFailureRelations(container, item) {
+    const net = SysmlModel.failureNet(model, item.id);
+    const items = new Map([...model.nodes, ...model.connectors].map(entry => [entry.id, entry]));
+    container.replaceChildren(sysmlElement('legend', '', '관련 고장'));
+    for (const [label, edges, endpoint, isCause] of [
+      ['원인', net.causes, 'sourceId', true], ['결과', net.effects, 'targetId', false]
+    ]) {
+      const row = sysmlElement('div', 'failure-relations-row');
+      row.append(sysmlElement('strong', '', label));
+      const linked = new Set(edges.map(edge => edge[endpoint]));
+      if (linked.size) {
+        const list = sysmlElement('ul');
+        for (const id of linked) {
+          const other = items.get(id);
+          const caption = [failureContext(other, items), other.name].filter(Boolean).join(' › ');
+          const li = sysmlElement('li');
+          li.append(sysmlButton(caption, () => selectTree({ kind: 'node', id }), { icon: other.type }));
+          list.append(li);
+        }
+        row.append(list);
+      } else row.append(sysmlElement('p', 'sysml-prompt', '연결 없음'));
+      const options = model.nodes.filter(node => node.id !== item.id && SysmlModel.isFailureNode(node) && !linked.has(node.id));
+      if (options.length) {
+        const picker = sysmlElement('select');
+        picker.setAttribute('aria-label', label + ' 고장 선택');
+        picker.add(new Option(label + ' 고장 선택', ''));
+        for (const node of options) picker.add(new Option([failureContext(node, items), node.name].filter(Boolean).join(' › '), node.id));
+        const add = sysmlButton(label + ' 추가', () => {
+          if (!picker.value) return;
+          const [source, target] = isCause ? [picker.value, item.id] : [item.id, picker.value];
+          edit(draft => SysmlModel.connect(draft, source, target, null, 'dependency'));
+        });
+        add.disabled = true;
+        picker.onchange = () => { add.disabled = !picker.value; };
+        const controls = sysmlElement('div', 'failure-relation-controls');
+        controls.append(picker, add);
+        row.append(controls);
+      }
+      container.append(row);
+    }
+  }
+
+  function showHandbookSettings(item) {
+    const dialog = sysmlElement('dialog', 'sysml-dialog handbook-wizard');
+    const form = sysmlElement('form');
+    const title = sysmlElement('h2', '', '고장률 예측 모델 마법사');
+    title.id = 'sysml-handbook-title';
+    dialog.setAttribute('aria-labelledby', title.id);
+
+    const steps = ['부품 선택', '운전 조건', '계산 검토'];
+    const progress = sysmlElement('ol', 'handbook-steps');
+    const body = sysmlElement('section', 'handbook-body');
+    const error = sysmlElement('output', 'handbook-error');
+    error.setAttribute('role', 'alert');
+    const actions = sysmlElement('div', 'sysml-actions');
+    const back = sysmlButton('이전', () => { step--; render(); });
+    const next = sysmlElement('button', '', '다음');
+    next.type = 'submit';
+    actions.append(sysmlButton('취소', () => dialog.close()), back, next);
+    form.append(title, progress, body, error, actions);
+
+    const handbook = 'IEC 61709:2017';
+    const saved = item.handbookSettings;
+    const catalog = Iec61709.models;
+    let selected = catalog.find(entry => entry.id === saved?.modelId);
+    let category = selected?.category ?? '';
+    let values = { amount: 1, ...saved?.inputs };
+    let referenceSource = saved?.referenceSource ?? '';
+    let missionProfile = saved?.missionProfile ?? '';
+    const profiles = missionProfiles().profiles;
+    const sourceLabel = (profile, cycle, index) => profile.name + ' / ' + (cycle.name || '사이클 ' + (index + 1));
+    let profileKey = '';
+    let cycleKey = '';
+    if (missionProfile) {
+      const matches = profiles.flatMap((profile, profileIndex) => (profile.cycles ?? []).flatMap((cycle, cycleIndex) =>
+        sourceLabel(profile, cycle, cycleIndex) === missionProfile &&
+        cycle.ambient === values.Theta_ambient && cycle.self === values.deltaTheta
+          ? [[String(profileIndex), String(cycleIndex)]] : []));
+      if (matches.length === 1) [profileKey, cycleKey] = matches[0];
+    }
+    let result;
+    let step = 0;
+
+    function field(label, control) {
+      const wrapper = sysmlElement('label', 'sysml-field', label);
+      wrapper.append(control);
+      body.append(wrapper);
+      return control;
+    }
+
+    function select(label, choices, value) {
+      const control = field(label, sysmlElement('select'));
+      control.required = true;
+      control.add(new Option('선택하세요', ''));
+      for (const [key, caption] of choices) control.add(new Option(caption, key));
+      control.value = value;
+      return control;
+    }
+
+    function render({ focus = true } = {}) {
+      error.textContent = '';
+      progress.replaceChildren(...steps.map((label, index) => {
+        const li = sysmlElement('li', '', label);
+        if (index === step) li.setAttribute('aria-current', 'step');
+        return li;
+      }));
+      body.replaceChildren();
+      back.hidden = step === 0;
+      next.textContent = step === 2 ? '완료' : '다음';
+      next.disabled = step === 0 && !selected;
+
+      if (step === 0) {
+        body.append(sysmlElement('p', 'handbook-context', handbook + ' · ' + item.name));
+        const categories = Iec61709.categories;
+        const group = select('부품 분류', categories.map(({ label }) => [label, label]), category);
+        group.onchange = () => {
+          category = group.value;
+          selectModel(undefined);
+          render();
+          body.querySelectorAll('select')[category ? 1 : 0]?.focus();
+        };
+        if (category) {
+          const classification = categories.find(entry => entry.label === category);
+          const types = catalog.filter(entry => entry.category === category);
+          if (types.length) {
+            const type = select('세부 유형', types.map(entry => [entry.id, entry.label]), selected?.id);
+            type.onchange = () => {
+              selectModel(types.find(entry => entry.id === type.value));
+              next.disabled = !selected;
+            };
+          } else {
+            if (classification.types.length) {
+              const type = select('세부 유형', classification.types.map(label => [label, label]), '');
+              type.required = false;
+            }
+            body.append(sysmlElement('p', 'handbook-context', classification.source));
+            body.append(sysmlElement('p', '', classification.note ?? '이 부품군의 계산 모델은 아직 연결되지 않았습니다.'));
+          }
+        }
+      } else if (step === 1) {
+        body.append(sysmlElement('p', 'handbook-context', selected.label + ' · ' + selected.section));
+        body.append(sysmlElement('p', '', '선택한 부품의 기준 조건에 해당하는 제조사 또는 현장 데이터를 FIT로 입력하세요.'));
+        const referenceLoad = selected.voltageTable ? ' · 정격 전압' :
+          selected.voltage ? ' · 정격 전압의 ' + selected.voltage[0] * 100 + '%' :
+          selected.Theta_ref === 40 ? '' : ' · 주변 40 °C에서 정격 전력의 50%';
+        body.append(sysmlElement('p', '', '기준 소자 온도 ' + selected.Theta_ref + ' °C' + referenceLoad));
+        if (selected.voltageTable) body.append(sysmlElement('p', '',
+          '제조사 허용 범위 안에서 표 61에 있는 전압비를 선택하세요. 적용 시간은 점등 시간입니다.'));
+        const source = field('기준 고장률 출처', sysmlElement('input'));
+        Object.assign(source, { required: true, maxLength: limits.maxTextLength, value: referenceSource,
+          placeholder: '데이터 문서 또는 현장 데이터 식별자' });
+        source.oninput = () => { referenceSource = source.value; };
+        let profilePicker;
+        let cyclePicker;
+        if (selected.temperature) {
+          profilePicker = select('미션 프로파일', profiles.map(({ name }, index) => [String(index), name]), profileKey);
+          profilePicker.options[0].text = '온도 직접 입력';
+          profilePicker.required = false;
+          profilePicker.onchange = () => {
+            clearTemperatureSource();
+            profileKey = profilePicker.value;
+            cycleKey = '';
+            render({ focus: false });
+            (body.querySelector('[data-mission-cycle]') ?? body.querySelector('select')).focus();
+          };
+          const profile = profileKey === '' ? undefined : profiles[Number(profileKey)];
+          if (profile) {
+            const cycles = profile.cycles ?? [];
+            const choices = cycles.flatMap((cycle, index) =>
+              Number.isFinite(cycle.ambient) && Number.isFinite(cycle.self)
+                ? [[String(index), cycle.name || '사이클 ' + (index + 1)]] : []);
+            if (choices.length) {
+              cyclePicker = select('내부 운전 사이클', choices, cycleKey);
+              cyclePicker.dataset.missionCycle = '';
+              cyclePicker.onchange = () => {
+                clearTemperatureSource();
+                cycleKey = cyclePicker.value;
+                if (cycleKey !== '') {
+                  const index = Number(cycleKey);
+                  const cycle = cycles[index];
+                  missionProfile = sourceLabel(profile, cycle, index);
+                  values.Theta_ambient = cycle.ambient;
+                  values.deltaTheta = cycle.self;
+                }
+                render({ focus: false });
+                body.querySelector('[data-mission-cycle]').focus();
+              };
+              const note = sysmlElement('p', '', '선택한 사이클의 주변 온도와 자체 온도 상승을 계산에 사용합니다.');
+              note.dataset.missionNote = '';
+              body.append(note);
+            } else {
+              next.disabled = true;
+              body.append(sysmlElement('p', '', '이 프로파일에 사용할 수 있는 내부 운전 사이클이 없습니다.'));
+            }
+          }
+        }
+        if (missionProfile) {
+          const temperatureSource = sysmlElement('p', 'handbook-context', '온도 출처 · ' + missionProfile);
+          temperatureSource.dataset.temperatureSource = '';
+          body.append(temperatureSource);
+        }
+        for (const key of Iec61709.inputKeys(selected)) {
+          const [label, unit, min] = Iec61709.fields[key];
+          if (key === 'voltageRatio') {
+            const ratio = select(label, selected.voltageTable.map(([value]) =>
+              [String(value), value === 0.7 ? '≤ 0.70' : value.toFixed(2)]), String(values[key] ?? ''));
+            ratio.onchange = () => { values[key] = ratio.value ? Number(ratio.value) : undefined; };
+            continue;
+          }
+          const input = field(label + ' (' + key + ', ' + unit + ')', sysmlElement('input'));
+          Object.assign(input, { type: 'number', required: true, min, step: key === 'amount' ? '1' : 'any',
+            value: values[key] ?? '' });
+          input.oninput = () => {
+            values[key] = input.valueAsNumber;
+            if (missionProfile && (key === 'Theta_ambient' || key === 'deltaTheta')) {
+              missionProfile = '';
+              profileKey = '';
+              cycleKey = '';
+              profilePicker.value = '';
+              cyclePicker?.closest('label').remove();
+              body.querySelector('[data-mission-note]')?.remove();
+              body.querySelector('[data-temperature-source]')?.remove();
+            }
+          };
+        }
+      } else {
+        body.append(sysmlElement('p', 'handbook-context', selected.category + ' › ' + selected.label));
+        const format = value => String(Number(value.toPrecision(8)));
+        body.append(sysmlElement('strong', 'handbook-result', format(result.fit) + ' FIT'));
+        const formula = selected.voltageTable ? 'λ = λ_ref × π_U × amount' :
+          selected.voltage ? 'λ = λ_ref × π_T × π_U × amount' : 'λ = λ_ref × π_T × amount';
+        body.append(sysmlElement('p', '', formula));
+        const rows = [
+          ['계산 근거', handbook + ' · ' + selected.section +
+            (selected.voltageTable ? ' · 식 (36)' : ' · 식 (6)' + (selected.voltage ? ', (3)' : ''))],
+          ['기준 고장률 출처', referenceSource],
+          ...(missionProfile ? [['온도 출처', missionProfile]] : []),
+          ...Object.entries(result.inputs).map(([key, value]) => key === 'voltageRatio'
+            ? ['U_op / U_rat', value === 0.7 ? '≤ 0.70' : value.toFixed(2)]
+            : [key, value + ' ' + Iec61709.fields[key][1]]),
+          ['Θ_ref', selected.Theta_ref + ' °C']
+        ];
+        if (selected.temperature) rows.push(['Θ_op', result.Theta_op + ' °C'],
+          ['A / Ea1 / Ea2', selected.temperature.map(value => value ?? '—').join(' / ')], ['π_T', format(result.pi_T)]);
+        if (selected.voltageTable) rows.push(['π_U', format(result.pi_U)]);
+        if (selected.voltage) rows.push(['U_ref', format(result.U_ref) + ' V'],
+          ['C_2 / C_3', selected.voltage.slice(1).join(' / ')], ['π_U', format(result.pi_U)]);
+        const details = sysmlElement('dl', 'handbook-details');
+        for (const [label, value] of rows) details.append(sysmlElement('dt', '', label), sysmlElement('dd', '', value));
+        body.append(details);
+      }
+      if (focus) (body.querySelector('input, select') ?? next).focus();
+    }
+
+    function clearTemperatureSource() {
+      if (!missionProfile) return;
+      missionProfile = '';
+      delete values.Theta_ambient;
+      delete values.deltaTheta;
+    }
+
+    function selectModel(model) {
+      if (selected === model) return;
+      selected = model;
+      values = { amount: 1 };
+      referenceSource = '';
+      missionProfile = '';
+      profileKey = '';
+      cycleKey = '';
+    }
+
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (step === 0 && selected) {
+        step++;
+        render();
+      } else if (step === 1) {
+        referenceSource = referenceSource.trim();
+        try {
+          if (!referenceSource) throw new Error('기준 고장률 출처를 입력하세요.');
+          result = Iec61709.calculate(selected.id, values);
+          step++;
+          render();
+        } catch (err) {
+          error.textContent = err.message;
+        }
+      } else if (step === 2) {
+        if (edit(draft => {
+          const node = draft.nodes.find(entry => entry.id === item.id);
+          if (!SysmlModel.ownsFailureDistribution(node)) return false;
+          node.failureRateSource = 'handbook';
+          node.handbookSettings = { handbook, missionProfile, modelId: selected.id, inputs: result.inputs, referenceSource };
+          return true;
+        })) dialog.close();
+        else error.textContent = '선택한 항목에 고장률을 저장할 수 없습니다.';
+      }
+    };
+
+    dialog.append(form);
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    document.body.append(dialog);
+    render({ focus: false });
+    dialog.showModal();
+  }
+
   function renderProperties() {
     const isNode = selection?.kind === 'node';
     const items = isNode ? model.nodes : model.connectors;
@@ -315,6 +779,31 @@ function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection })
         field('이름', 'name', 'text', { maxLength: limits.maxNameLength, required: true });
         field('텍스트', 'text', 'textarea', { maxLength: limits.maxTextLength, rows: 3 });
         if (ownsDistribution) {
+          const source = sysmlElement('fieldset', 'sysml-failure-distribution');
+          source.append(sysmlElement('legend', '', '고장률 입력 방식'));
+          for (const [value, caption] of [['manual', '사용자 입력'], ['handbook', '핸드북 설정']]) {
+            const label = sysmlElement('label', '', caption);
+            const radio = sysmlElement('input');
+            Object.assign(radio, { type: 'radio', name: 'sysml-failure-rate-source', value });
+            radio.onchange = () => {
+              if (!radio.checked) return;
+              edit(draft => {
+                const node = draft.nodes.find(entry => entry.id === item.id);
+                if (value === 'handbook') node.failureRateSource = value;
+                else delete node.failureRateSource;
+              });
+              renderProperties();
+            };
+            label.prepend(radio);
+            source.append(label);
+          }
+          const settings = sysmlButton('핸드북 설정', () => {
+            const current = model.nodes.find(node => node.id === item.id);
+            if (current) showHandbookSettings(current);
+          });
+          settings.dataset.handbookSettings = '';
+          source.append(settings);
+          properties.append(source);
           field('고장률 예측 (FIT)', 'predictedFit', 'number', { min: 0, step: 'any', placeholder: '미입력' });
           const distribution = sysmlElement('fieldset', 'sysml-failure-distribution');
           distribution.append(sysmlElement('legend', '', '고장 분포'));
@@ -338,6 +827,14 @@ function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection })
           result.dataset.failureFit = '';
           label.append(result);
           properties.append(label);
+        }
+        if (SysmlModel.isFailureNode(item)) {
+          const guideword = sysmlElement('p', 'sysml-prompt');
+          guideword.dataset.guideword = '';
+          properties.append(guideword);
+          const related = sysmlElement('fieldset', 'sysml-failure-distribution failure-relations');
+          related.dataset.failureRelations = '';
+          properties.append(related);
         }
         if (item.type === 'port') {
           const label = sysmlElement('label', 'sysml-field', '포트 방향');
@@ -411,9 +908,19 @@ function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection })
       const name = (id) => model.nodes.find((node) => node.id === id)?.name ?? '';
       properties.querySelector('[data-endpoints]').textContent = `${name(item.sourceId)} → ${name(item.targetId)}`;
     }
+    if (ownsDistribution) {
+      const source = item.failureRateSource ?? 'manual';
+      for (const radio of properties.querySelectorAll('[name="sysml-failure-rate-source"]')) {
+        radio.checked = radio.value === source;
+      }
+    }
     const fieldItems = new Map([item, ...modes].map(node => [node.id, node]));
     for (const { input, property, targetId } of fields) {
-      if (document.activeElement !== input) input.value = fieldItems.get(targetId)[property] ?? '';
+      if (property === 'predictedFit') {
+        input.disabled = item.failureRateSource === 'handbook';
+        input.placeholder = input.disabled ? '미산정' : '미입력';
+      }
+      if (document.activeElement !== input) input.value = (property === 'predictedFit' ? SysmlModel.predictedFailureFit(item) : fieldItems.get(targetId)[property]) ?? '';
     }
     if (modes.length) {
       const total = modes.reduce((sum, mode) => sum + (mode.failurePercent ?? 0), 0);
@@ -426,6 +933,12 @@ function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection })
     if (isNode && item.type === 'failure') {
       const fit = SysmlModel.failureModeFit(model, item);
       properties.querySelector('[data-failure-fit]').value = fit === null ? '미산정' : String(fit);
+    }
+    if (isNode && SysmlModel.isFailureNode(item)) {
+      const guideword = properties.querySelector('[data-guideword]');
+      guideword.hidden = !item.guideword;
+      guideword.textContent = item.guideword ? '가이드워드 · ' + item.guideword : '';
+      renderFailureRelations(properties.querySelector('[data-failure-relations]'), item);
     }
 
     function field(label, property, type, attributes = {}, container = properties, targetId = item.id) {

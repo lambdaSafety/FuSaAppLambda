@@ -43,45 +43,57 @@ const workspaceMenu = [
     children: [{ id: 'requirements', title: '요구사항' }]
   },
   {
-    title: '안전 분석',
+    title: '안전분석 - 가이드워드',
+    icon: '◇',
+    children: [{ id: 'guidewords', title: '가이드워드', createContent: createGuidewordAnalysis }]
+  },
+  {
+    title: '안전분석 - 워크시트',
     icon: '◇',
     children: [
-      { id: 'guidewords', title: '가이드워드' },
       {
-        title: '워크시트',
-        children: [
-          {
-            id: 'fmea',
-            title: 'FMEA',
-            description: '고장 모드별 원인, 영향과 조치를 검토하는 워크시트입니다.',
-            createContent: createFmeaWorksheet,
-            links: ['sysml', 'fmeca', 'fta']
-          },
-          {
-            id: 'fmeca',
-            title: 'FMECA',
-            description: '고장 모드와 영향 분석을 바탕으로 각 고장의 치명도를 평가합니다.',
-            features: ['FMEA 행과 치명도 평가 연결', '평가 기준, 근거와 우선순위 기록'],
-            links: ['fmea', 'fmeda']
-          },
-          {
-            id: 'fmeda',
-            title: 'FMEDA',
-            description: '하드웨어 고장률과 진단 효과를 고장 모드별로 검토합니다.',
-            features: ['부품 고장률·모드 비율·출처 기록', '진단 커버리지에 따른 검출·미검출 고장률 확인'],
-            links: ['sysml', 'fta', 'mission-profile']
-          }
-        ]
+        id: 'fmea',
+        title: 'FMEA',
+        description: '고장 모드별 원인, 영향과 조치를 검토하는 워크시트입니다.',
+        createContent: createFmeaWorksheet,
+        links: ['sysml', 'fmeca', 'fta']
       },
       {
-        title: 'FTA, RBD',
-        children: [
-          { id: 'safety-fta', title: 'FTA', description: '최상위 사건을 일으키는 기본사상의 조합을 고장 트리로 분석합니다.' },
-          { id: 'safety-rbd', title: 'RBD', description: '신뢰성 블록도로 시스템이 기능을 수행하는 데 필요한 구성요소의 관계를 나타냅니다.' }
-        ]
+        id: 'fmeca',
+        title: 'FMECA',
+        description: '고장 모드와 영향 분석을 바탕으로 각 고장의 치명도를 평가합니다.',
+        features: ['FMEA 행과 치명도 평가 연결', '평가 기준, 근거와 우선순위 기록'],
+        links: ['fmea', 'fmeda']
       },
-      { id: 'dfa', title: '종속고장', description: '공통 원인과 연쇄 고장이 영향을 주는 요소와 독립성 가정을 검토합니다.', links: ['requirements', 'safety-fta'] },
-      { id: 'safety-markov', title: '마코프 분석', createContent: createMarkovEditor, description: 'IEC 61165의 상태 전이도로 신뢰도, 가용도, 정비도와 안전 지표를 계산합니다.' }
+      {
+        id: 'fmeda',
+        title: 'FMEDA',
+        description: '하드웨어 고장률과 진단 효과를 고장 모드별로 검토합니다.',
+        features: ['부품 고장률·모드 비율·출처 기록', '진단 커버리지에 따른 검출·미검출 고장률 확인'],
+        links: ['sysml', 'fta', 'mission-profile']
+      }
+    ]
+  },
+  {
+    title: '안전분석 - FTA, RBD',
+    icon: '◇',
+    children: [
+      { id: 'safety-fta', title: 'FTA', description: '최상위 사건을 일으키는 기본사상의 조합을 고장 트리로 분석합니다.' },
+      { id: 'safety-rbd', title: 'RBD', createContent: createRbdCalculator, description: '신뢰성 블록도로 시스템이 기능을 수행하는 데 필요한 구성요소의 관계를 나타냅니다.' }
+    ]
+  },
+  {
+    title: '안전분석 - 종속 고장(CCF)',
+    icon: '◇',
+    children: [
+      { id: 'dfa', title: '종속 고장 분석', description: '공통 원인 고장(CCF)과 연쇄 고장이 영향을 주는 요소와 독립성 가정을 검토합니다.', links: ['requirements', 'safety-fta'] }
+    ]
+  },
+  {
+    title: '안전분석 - 마코프 분석',
+    icon: '◇',
+    children: [
+      { id: 'safety-markov', title: '마코프 분석', createContent: createMarkovEditor, description: 'KS A IEC 61165의 상태 전이 기법으로 신뢰도, 가용도, 정비도와 안전 지표를 계산합니다.' }
     ]
   },
   {
@@ -131,7 +143,7 @@ const workspaceMenu = [
       { id: 'stochastic-processes', createContent: () => learningPage('stochastic-processes'), title: '확률과정 개요' },
       { id: 'poisson-process', createContent: () => learningPage('poisson-process'), title: '포아송 과정' },
       { id: 'random-walk', createContent: () => learningPage('random-walk'), title: '랜덤 워크' },
-      { id: 'markov-process', createContent: () => learningPage('markov-process'), title: '마르코프 과정' },
+      { id: 'markov-process', createContent: () => learningPage('markov-process'), title: '마코프 과정' },
       { id: 'monte-carlo', title: '몬테카를로 시뮬레이션', createContent: createMonteCarlo }
     ]
   },
@@ -175,16 +187,61 @@ const workspaceMenu = [
       { id: 'mttf-mtbf', title: 'MTTF, MTBF', createContent: createMeanFailureTimesCalculator, description: '첫 고장까지의 시간, 반복 고장 간격과 유효 MTBF를 비교합니다.' },
       { id: 'q-over-t', title: 'Q/T' },
       { id: 'cut-set-importance', title: 'Cut Set, Importance' },
-      { id: 'rbd', title: 'RBD' },
+      { id: 'rbd', title: 'RBD', createContent: createRbdCalculator },
       { id: 'markov-analysis', title: '마코프 분석', createContent: createMarkovEditor }
     ]
   },
   { title: '설정 및 도움', icon: 'settings', children: [
+    { id: 'collection', title: 'Collection', createContent: createAnalysisCollections },
     { id: 'mission-profile', title: '미션 프로파일', createContent: createMissionProfile },
-    { id: 'failure-rate-unit', title: '고장률 단위', createContent: createRateSettings },
+    { id: 'failure-rate-unit', title: '고장률 단위 및 미션 타임', createContent: createRateSettings },
     { id: 'help', title: '도움말', description: '프로젝트에서 SysML 모델을 만들고 안전 분석 메뉴에서 워크시트와 FTA를 여세요.', links: ['projects', 'sysml', 'fmea', 'safety-fta'] }
   ] }
 ];
+
+function createRbdCalculator() {
+  const panel = document.createElement('section');
+  panel.className = 'expo-calculator';
+  panel.innerHTML = `
+    <form class="expo-form">
+      <div class="expo-fields">
+        <label>블록 연결 방식<select name="topology">
+          <option value="series">직렬</option>
+          <option value="parallel">병렬</option>
+        </select></label>
+        <label>임무 시간 t (h)<input name="t" readonly></label>
+        <label>블록별 고장률 (/h, 공백으로 구분)
+          <input name="rates" value="0.00001 0.00002" required>
+        </label>
+      </div>
+      <p>블록별 고장은 서로 독립이며 고장률은 일정하다고 가정합니다.</p>
+      <button type="submit">계산</button>
+      <output aria-live="polite"></output>
+    </form>`;
+  const form = panel.querySelector('form');
+  const { topology, t, rates } = form.elements;
+  const output = form.querySelector('output');
+  function calculate() {
+    const values = rates.value.trim().split(/\s+/).map(Number);
+    if (!rates.value.trim() || values.some(rate => !Number.isFinite(rate) || rate < 0)) {
+      output.textContent = '블록별 고장률을 0 이상의 숫자로 입력하세요.';
+      return;
+    }
+    const duration = Number(t.value);
+    const reliability = topology.value === 'series'
+      ? Math.exp(-values.reduce((sum, rate) => sum + rate * duration, 0))
+      : 1 - values.reduce((product, rate) => product * -Math.expm1(-rate * duration), 1);
+    output.textContent = `신뢰도 R(t) = ${reliability.toPrecision(8)}`;
+  }
+  form.onsubmit = event => { event.preventDefault(); calculate(); };
+  form.oninput = () => { output.textContent = ''; };
+  panel.refreshMissionTime = time => {
+    if (t.value === String(time)) return;
+    t.value = time;
+    calculate();
+  };
+  return panel;
+}
 
 function createFtaCalculators() {
   const panel = document.createElement('div');
@@ -197,11 +254,21 @@ function createFtaCalculators() {
   topEvent.append(summary);
   topEvent.addEventListener('toggle', function mountTopEvent() {
     if (!topEvent.open) return;
-    topEvent.append(createFtEventCalculator());
+    eventCalculator = createFtEventCalculator();
+    eventCalculator.refreshMissionTime(time);
+    topEvent.append(eventCalculator);
     topEvent.removeEventListener('toggle', mountTopEvent);
   });
 
-  panel.append(createExpoCalculator({ selectModel: true }), topEvent);
+  const exponential = createExpoCalculator({ selectModel: true });
+  let time = SysmlModel.missionTime();
+  let eventCalculator;
+  panel.refreshMissionTime = value => {
+    time = value;
+    exponential.refreshMissionTime(time);
+    eventCalculator?.refreshMissionTime(time);
+  };
+  panel.append(exponential, topEvent);
   return panel;
 }
 
@@ -219,7 +286,7 @@ function createWorkspace(root) {
   let activeId = null;
   let currentWorkspaceUser = null;
   const moduleContent = new Map();
-  const projectPages = new Set(['fmea', 'mission-profile', 'failure-rate-unit', 'safety-markov', 'markov-analysis']);
+  const projectPages = new Set(['guidewords', 'fmea', 'collection', 'mission-profile', 'failure-rate-unit', 'safety-markov', 'markov-analysis']);
   const sysmlWorkspace = createSysmlWorkspace({ navigate, mount: root, activeModule: () => activeId });
 
   function element(tag, text, className) {
@@ -325,6 +392,7 @@ function createWorkspace(root) {
     } else if (module.createContent) {
       if (!moduleContent.has(moduleId)) moduleContent.set(moduleId, module.createContent());
       const page = moduleContent.get(moduleId);
+      page.refreshMissionTime?.(SysmlModel.missionTime({ missionTime: sysmlWorkspace.projectData()?.read('missionTime') }));
       content.append(page);
       page.refreshRate?.();
     }

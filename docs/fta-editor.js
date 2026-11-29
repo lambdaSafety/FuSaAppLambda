@@ -12,7 +12,7 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
   layout.append(viewport, palette);
   const toolbar = el('div', 'fta-toolbar');
   const modelSettings = sysmlButton('모델 편집', () => showModelDialog(diagram(project())));
-  const missionLabel = el('span', 'fta-mission', `Mission Time ${SysmlModel.faultTreeMissionTime} h`);
+  const missionLabel = el('span', 'fta-mission', '');
   const arrange = sysmlButton('Auto-rearrange', () => edit(p => SysmlModel.arrangeFaultTree(diagram(p))));
   const evaluate = sysmlButton('FTA Evaluation', runEvaluation);
   const evaluationStatus = el('div', 'fta-evaluation-status');
@@ -150,7 +150,7 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
     return p?.diagrams.find(item => item.id === selected) ?? p?.diagrams[0];
   }
   function appendDiagram(p, name) {
-    const item = { id: SysmlModel.newId(), name, missionTime: SysmlModel.faultTreeMissionTime, nodes: [], connectors: [] };
+    const item = { id: SysmlModel.newId(), name, missionTime: SysmlModel.missionTime(p.workspaceData), nodes: [], connectors: [] };
     selected = item.id;
     p.diagrams.push(item);
     return item;
@@ -240,6 +240,7 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
     }
     visibleTree = tree?.id;
     if (!active) return;
+    missionLabel.textContent = p ? `Mission Time ${SysmlModel.missionTime(p.workspaceData)} h` : '';
     if (evaluation && (!tree || evaluation.key !== evaluationKey(p, tree))) evaluation = null;
     evaluationStatus.textContent = evaluation?.message ?? '';
     renderCutSets(evaluation?.cutSets);

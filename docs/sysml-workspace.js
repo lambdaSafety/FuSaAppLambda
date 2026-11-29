@@ -35,6 +35,7 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
   mount.append(dialog, file);
 
   let store = null;
+  let workspaceUser = null;
   let history = null;
   let remoteStamp = '';
   let modelNavigationStamp = '';
@@ -52,11 +53,13 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
 
   const treeStates = new Map();
   const branchStates = new Map();
-  const editor = createSysmlEditor({ edit: editModel, refreshSelection() {
-    for (const button of modelLinks.querySelectorAll('[data-item-id]')) {
-      button.setAttribute('aria-pressed', String(button.closest('[data-model-id]').dataset.modelId === model()?.id && button.dataset.itemId === editor.selectedId()));
-    }
-  }, renameModel: () => showModelDialog(model()), removeModel: () => removeModel() });
+  const editor = createSysmlEditor({ edit: editModel,
+    missionProfiles: () => readMissionProfiles(workspaceUser, project()?.workspaceData.mission),
+    refreshSelection() {
+      for (const button of modelLinks.querySelectorAll('[data-item-id]')) {
+        button.setAttribute('aria-pressed', String(button.closest('[data-model-id]').dataset.modelId === model()?.id && button.dataset.itemId === editor.selectedId()));
+      }
+    }, renameModel: () => showModelDialog(model()), removeModel: () => removeModel() });
   const fta = createFaultTreeEditor({ project, edit, navigate, showModelDialog: showFtaModelDialog });
   const req = createReqWorkspace({ project, edit, navigate, renameModel: showReqModelDialog, removeModel: removeReqModel,
     requestModel() {
@@ -565,6 +568,7 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
   async function start(client, userId) {
     const currentStore = createSysmlProjectStore(client, userId);
     store = currentStore;
+    workspaceUser = userId;
     switching = true;
     void refreshProjects();
     try {
@@ -596,6 +600,29 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
         systemElement(modelId, nodeId, projectId = id) {
           if (project()?.id !== id || projectId !== id) return null;
           return SysmlModel.getModel(project(), modelId)?.nodes.find(node => node.id === nodeId && node.type === 'element');
+        },
+        failureItems() {
+          if (project()?.id !== id) return [];
+          return project().models.flatMap(model => model.nodes.filter(SysmlModel.isFailureNode).map(node => ({
+            type: node.type === 'failure' ? 'Failure mode' : 'Malfunction',
+            name: node.name, description: node.text, source: 'SysML / ' + model.name + ' / ' + node.id
+          })));
+        },
+        guidewords: {
+          read() {
+            if (project()?.id !== id) return { models: [], sheets: [] };
+            const current = project();
+            return {
+              models: current.models.map(({ id, name, kind }) => ({ id, name, kind })),
+              sheets: structuredClone(current.workspaceData.guidewordWorksheets ?? [])
+            };
+          },
+          rows: modelId => project()?.id === id ? SysmlModel.guidewordRows(project(), modelId) : [],
+          create: modelId => project()?.id === id && edit(draft => SysmlModel.createGuidewordWorksheet(draft, modelId)),
+          setExcludePorts: (modelId, exclude) => project()?.id === id &&
+            edit(draft => SysmlModel.setGuidewordPortExclusion(draft, modelId, exclude)),
+          addFailure: (modelId, targetId, details) => project()?.id === id &&
+            edit(draft => SysmlModel.addGuidewordFailure(draft, modelId, targetId, details))
         },
         read: key => project()?.id === id ? project().workspaceData[key] : undefined,
         write: (key, value) => project()?.id === id &&
