@@ -188,6 +188,8 @@ function createGuidewordAnalysis(_user, projectData) {
       }
     }
     scroll.append(table);
+    resizeWorksheetColumns(table, 'weblambda.guideword.widths.' + _user,
+      [176, ...Object.values(guidewordColumns).map(() => 154)], 1);
     worksheet.append(scroll);
     if (otherFailures.children.length) {
       const details = element('details');

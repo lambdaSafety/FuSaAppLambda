@@ -35,3 +35,39 @@ test('Failure Net follows directed dependencies through failure modes and malfun
   sysml.removeItem(restored, cause.id);
   assert.equal(sysml.failureNet(restored, focus.id).causes.length, 0);
 });
+
+test('FMEA derivation appends model rows and preserves existing assessments on repeated runs', () => {
+  const project = sysml.createProject();
+  const model = sysml.addModel(project, 'Cooling system');
+  const pump = sysml.addNode(model, 'element');
+  pump.name = 'Pump';
+  const circulate = sysml.addNode(model, 'function', pump.id);
+  circulate.name = 'Circulate coolant';
+  const stopped = sysml.addNode(model, 'failure', pump.id);
+  stopped.name = 'Pump stopped';
+  const noFlow = sysml.addNode(model, 'malfunction', circulate.id);
+  noFlow.name = 'No coolant flow';
+  const sensor = sysml.addNode(model, 'element');
+  sensor.name = 'Temperature sensor';
+  sysml.connect(model, stopped.id, noFlow.id, null, 'dependency');
+  project.workspaceData.fmea = [{ structure: 'Manual row', s: 7 }];
+
+  assert.deepEqual(sysml.deriveFmeaWorksheet(project, model.id), { total: 3, added: 3 });
+  const [manual, cause, effect, unassessed] = project.workspaceData.fmea;
+  assert.deepEqual(manual, { structure: 'Manual row', s: 7 });
+  assert.equal(cause.effect, 'No coolant flow');
+  assert.equal(effect.cause, 'Pump stopped');
+  assert.equal(effect.element, 'Pump');
+  assert.equal(effect.function, 'Circulate coolant');
+  assert.equal(effect.failure, 'No coolant flow');
+  assert.equal(unassessed.element, 'Temperature sensor');
+  assert.equal(unassessed.s, undefined);
+  effect.s = 8;
+  effect.prevention = 'Manual prevention';
+
+  const restored = sysml.normalizeProject(JSON.parse(JSON.stringify(project)));
+  assert.deepEqual(sysml.deriveFmeaWorksheet(restored, model.id), { total: 3, added: 0 });
+  assert.equal(restored.workspaceData.fmea[2].s, 8);
+  assert.equal(restored.workspaceData.fmea[2].prevention, 'Manual prevention');
+  assert.equal(restored.workspaceData.fmea.length, 4);
+});

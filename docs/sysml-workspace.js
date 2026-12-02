@@ -1,5 +1,7 @@
 function createSysmlWorkspace({ navigate, mount, activeModule }) {
   const { limits, modelKinds } = SysmlModel;
+  const projectButton = mount.querySelector('#current-project');
+  projectButton.addEventListener('click', () => navigate('projects'));
   const saveButton = mount.querySelector('#save-project');
   const saveStatus = mount.querySelector('#project-save-status');
   let focusedInput = null;
@@ -86,7 +88,14 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
     const actions = sysmlElement('div', 'sysml-actions');
     const json = sysmlButton('JSON 저장', () => exportProject());
     const conflict = sysmlButton('충돌 초안 JSON 저장', () => exportProject(conflictDraft));
-    actions.append(json, conflict);
+    const rename = sysmlButton('프로젝트 이름 변경', () => {
+      const current = project();
+      if (!current) return;
+      openDialog('프로젝트 이름 변경', current.title, null, name => {
+        edit(draft => { draft.title = SysmlModel.projectTitle(name); });
+      }, { applyLabel: '변경' });
+    });
+    actions.append(rename, json, conflict);
     let undoButton;
     let redoButton;
     if (isProjectPage) {
@@ -103,7 +112,7 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
       actions.append(sysmlButton('프로젝트 열기', () => navigate('projects')));
     }
     element.append(identity, actions);
-    return { element, title, status, json, conflict, undoButton, redoButton };
+    return { element, title, status, rename, json, conflict, undoButton, redoButton };
   }
 
   function project() {
@@ -276,7 +285,7 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
     }
   }
 
-  function openDialog(title, initialName, kind, onApply, { derive = false, onDelete } = {}) {
+  function openDialog(title, initialName, kind, onApply, { onDerive, onDelete, applyLabel = onDelete ? '적용' : '만들기' } = {}) {
     if (!store || switching || dialog.open) return;
     focusBeforeDialog = document.activeElement;
     dialogAction = onApply;
@@ -307,19 +316,27 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
       form.append(typeLabel);
     }
     const controls = sysmlElement('div', 'sysml-actions');
-    const apply = sysmlElement('button', 'sysml-primary', onDelete ? '적용' : '만들기');
+    const apply = sysmlElement('button', 'sysml-primary', applyLabel);
     apply.type = 'submit';
     controls.append(sysmlButton('취소', () => dialog.close()), apply);
     if (onDelete) controls.prepend(sysmlButton('모델 삭제', () => {
       if (onDelete()) dialog.close();
     }, { className: 'sysml-delete' }));
-    if (derive) {
+    if (onDerive) {
       const status = sysmlElement('p');
       status.hidden = true;
       status.setAttribute('role', 'status');
       controls.prepend(sysmlButton('Work Sheet Derive', () => {
+        const result = onDerive();
+        if (result?.total) {
+          focusBeforeDialog = null;
+          dialog.close();
+          navigate('fmea', { derived: result });
+          return;
+        }
         status.hidden = false;
-        status.textContent = '워크시트 생성 기능은 준비 중입니다.';
+        status.textContent = result ? '모델에 워크시트로 가져올 엘리먼트, 기능 또는 고장이 없습니다.'
+          : statusMessage || 'FMEA 워크시트를 생성하지 못했습니다.';
       }));
       form.append(status);
     }
@@ -363,7 +380,13 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
       if (existing) edit((draft) => SysmlModel.renameModel(SysmlModel.getModel(draft, existing.id), name, kind));
       else edit((draft) => SysmlModel.addModel(draft, name, kind));
       navigate('sysml');
-    }, existing ? { derive: true, onDelete: () => removeModel(existing.id) } : undefined);
+    }, existing ? {
+      onDerive: () => {
+        captureView();
+        return edit(draft => SysmlModel.deriveFmeaWorksheet(draft, existing.id));
+      },
+      onDelete: () => removeModel(existing.id)
+    } : undefined);
   }
 
   function showReqModelDialog(existing = null) {
@@ -460,11 +483,16 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
     const status = pendingSave ? 'Supabase에 저장 중…'
       : switching ? '프로젝트를 여는 중…'
         : statusMessage || (current ? (dirty() ? (draftAvailable ? '미저장 · 이 브라우저에 초안 보관' : '미저장') : `저장 완료 · 리비전 ${current.revision}`) : '');
+    projectButton.textContent = current?.title ?? '프로젝트 열기';
+    projectButton.title = current ? `현재 프로젝트 · ${current.title}` : '프로젝트 열기';
+    projectButton.setAttribute('aria-label', current ? `현재 프로젝트 ${current.title}, 프로젝트 전환` : '프로젝트 열기');
     for (const bar of [projectBar, editorBar, ftaBar, reqBar]) {
       bar.title.textContent = current?.title ?? '프로젝트';
       bar.status.textContent = status;
       bar.status.classList.toggle('sysml-status-error', Boolean(statusMessage && !pendingSave && !switching));
 
+      bar.rename.hidden = !current;
+      bar.rename.disabled = switching || Boolean(pendingSave);
       bar.json.disabled = !current;
       bar.conflict.hidden = !conflictDraft;
     }
@@ -565,23 +593,10 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
     projectPlaceholder.hidden = !projectPlaceholder.textContent;
   }
 
-  async function start(client, userId) {
-    const currentStore = createSysmlProjectStore(client, userId);
-    store = currentStore;
+  function start(client, userId) {
+    store = createSysmlProjectStore(client, userId);
     workspaceUser = userId;
-    switching = true;
     void refreshProjects();
-    try {
-      const restored = await currentStore.restore();
-      if (store === currentStore && restored) openInWorkspace(restored, false);
-    } catch (error) {
-      if (store === currentStore) statusMessage = error.message;
-    } finally {
-      if (store === currentStore) {
-        switching = false;
-        render();
-      }
-    }
   }
 
   window.addEventListener('beforeunload', (event) => {

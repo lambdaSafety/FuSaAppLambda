@@ -192,7 +192,7 @@ const workspaceMenu = [
     ]
   },
   { title: '설정 및 도움', icon: 'settings', children: [
-    { id: 'collection', title: 'Collection', createContent: createAnalysisCollections },
+    ...collectionCategories.map(category => ({ id: category.id, title: category.title, category })),
     { id: 'mission-profile', title: '미션 프로파일', createContent: createMissionProfile },
     { id: 'failure-rate-unit', title: '고장률 단위 및 미션 타임', createContent: createRateSettings },
     { id: 'help', title: '도움말', description: '프로젝트에서 SysML 모델을 만들고 안전 분석 메뉴에서 워크시트와 FTA를 여세요.', links: ['projects', 'sysml', 'fmea', 'safety-fta'] }
@@ -275,6 +275,62 @@ function createFtaCalculators() {
 function createWorkspace(root) {
   const nav = root.querySelector('#module-nav');
   const menuToggle = root.querySelector('#menu-toggle');
+  const sidebar = root.querySelector('#sidebar');
+  const splitter = root.querySelector('#sidebar-splitter');
+  const sidebarWidthKey = 'weblambda.sidebar-width';
+  const minSidebarWidth = 192;
+  const maxSidebarWidth = 512;
+  const maxVisibleWidth = () => Math.min(maxSidebarWidth, Math.floor(root.clientWidth * .45));
+  let sidebarWidth = 304;
+  try {
+    const storedWidth = Number(localStorage.getItem(sidebarWidthKey));
+    if (storedWidth >= minSidebarWidth) sidebarWidth = Math.min(maxSidebarWidth, storedWidth);
+  } catch {}
+
+  function updateSidebarWidth() {
+    root.style.setProperty('--sidebar-width', sidebarWidth + 'px');
+    splitter.setAttribute('aria-valuemin', String(minSidebarWidth));
+    splitter.setAttribute('aria-valuemax', String(Math.max(minSidebarWidth, maxVisibleWidth())));
+    splitter.setAttribute('aria-valuenow', String(Math.max(minSidebarWidth, Math.min(sidebarWidth, maxVisibleWidth()))));
+  }
+
+  function resizeSidebar(width) {
+    sidebarWidth = Math.max(minSidebarWidth, Math.min(maxVisibleWidth(), Math.round(width)));
+    updateSidebarWidth();
+  }
+
+  function saveSidebarWidth() {
+    try { localStorage.setItem(sidebarWidthKey, String(sidebarWidth)); } catch {}
+  }
+
+  updateSidebarWidth();
+  new ResizeObserver(updateSidebarWidth).observe(root);
+  let sidebarDrag;
+  splitter.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || sidebarDrag) return;
+    sidebarDrag = { pointer: event.pointerId, x: event.clientX, width: sidebar.offsetWidth };
+    splitter.focus({ preventScroll: true });
+    splitter.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  });
+  splitter.addEventListener('pointermove', event => {
+    if (sidebarDrag?.pointer === event.pointerId) {
+      resizeSidebar(sidebarDrag.width + event.clientX - sidebarDrag.x);
+    }
+  });
+  splitter.addEventListener('lostpointercapture', event => {
+    if (sidebarDrag?.pointer !== event.pointerId) return;
+    sidebarDrag = null;
+    saveSidebarWidth();
+  });
+  splitter.addEventListener('keydown', event => {
+    const width = sidebar.offsetWidth;
+    const sizes = { ArrowLeft: width - 16, ArrowRight: width + 16, Home: minSidebarWidth, End: maxVisibleWidth() };
+    if (!Object.hasOwn(sizes, event.key)) return;
+    event.preventDefault();
+    resizeSidebar(sizes[event.key]);
+    saveSidebarWidth();
+  });
   const location = root.querySelector('#location');
   const title = root.querySelector('#module-title');
   const description = root.querySelector('#module-description');
@@ -286,7 +342,9 @@ function createWorkspace(root) {
   let activeId = null;
   let currentWorkspaceUser = null;
   const moduleContent = new Map();
-  const projectPages = new Set(['guidewords', 'fmea', 'collection', 'mission-profile', 'failure-rate-unit', 'safety-markov', 'markov-analysis']);
+  const projectPages = new Set(['guidewords', 'fmea', ...collectionCategories.map(category => category.id),
+    'mission-profile', 'failure-rate-unit', 'safety-markov', 'markov-analysis']);
+  const collectionBranches = new Map();
   const sysmlWorkspace = createSysmlWorkspace({ navigate, mount: root, activeModule: () => activeId });
 
   function element(tag, text, className) {
@@ -334,8 +392,32 @@ function createWorkspace(root) {
         container.append(item.id === 'sysml' ? sysmlWorkspace.navigation : sysmlWorkspace.req.navigation);
       } else {
         button = moduleButton(item);
-        if (!ancestors.length) addMenuIcon(button, item.id);
-        container.append(button);
+        if (item.category) {
+          button.prepend(createCollectionIcon(item.category, true));
+          const branch = element('div', '', 'collection-nav-branch');
+          const header = element('div', '', 'collection-nav-header');
+          const tree = element('div', '', 'collection-nav-tree');
+          tree.id = item.id + '-tree';
+          const toggle = element('button');
+          toggle.type = 'button';
+          toggle.className = 'collection-nav-toggle';
+          toggle.setAttribute('aria-controls', tree.id);
+          toggle.setAttribute('aria-label', item.title + ' 항목');
+          function setExpanded(expanded) {
+            tree.hidden = !expanded;
+            toggle.textContent = expanded ? '▾' : '▸';
+            toggle.setAttribute('aria-expanded', String(expanded));
+          }
+          toggle.onclick = () => setExpanded(tree.hidden);
+          setExpanded(false);
+          header.append(toggle, button);
+          branch.append(header, tree);
+          container.append(branch);
+          collectionBranches.set(item.id, { tree, setExpanded });
+        } else {
+          if (!ancestors.length) addMenuIcon(button, item.id);
+          container.append(button);
+        }
       }
       if (item.id === 'safety-fta') container.append(sysmlWorkspace.fta.navigation);
       modules.set(item.id, { ...item, ancestors, button });
@@ -344,14 +426,99 @@ function createWorkspace(root) {
 
   addMenuItems(workspaceMenu, nav);
 
+  function refreshCollectionNavigation(expandForFmea = false) {
+    const projectData = sysmlWorkspace.projectData();
+    const data = SysmlModel.normalizeCollections(projectData?.read('collections'));
+    const forFmea = activeId === 'fmea';
+    const sysmlFailures = forFmea ? projectData?.failureItems() ?? [] : [];
+    const imported = new Set(data.events.map(item => JSON.stringify([item.type, item.source])));
+    for (const category of collectionCategories) {
+      const { tree, setExpanded } = collectionBranches.get(category.id);
+      const openGroups = new Map([...tree.querySelectorAll('[data-group-key]')].map(group =>
+        [group.dataset.groupKey, !group.hidden]));
+      tree.replaceChildren();
+      if (!projectData) {
+        setExpanded(false);
+        continue;
+      }
+      const items = data[category.group].filter(item => category.types.includes(item.type));
+      const isMeasure = category.group === 'measures';
+      const add = element('button', '+ Collection 추가', 'collection-nav-add');
+      add.type = 'button';
+      add.onclick = () => {
+        navigate(category.id);
+        if (activeId === category.id) content.firstElementChild?.addCollection?.();
+      };
+      tree.append(add);
+      for (const collection of listCollections(data, category)) {
+        const children = items.filter(item => (item.collectionId ?? '') === collection.id);
+        const target = subgroup(collection.name, 'collection:' + collection.id, children.length > 0, collection);
+        appendItems(target, children);
+        if (!children.length) target.append(element('p', '등록된 항목이 없습니다.', 'collection-nav-empty'));
+      }
+      if (!isMeasure) {
+        const native = sysmlFailures.filter(item => category.types.includes(item.type) &&
+          !imported.has(JSON.stringify([item.type, item.source])));
+        if (native.length) appendItems(subgroup('SysML', 'sysml', true), native);
+      }
+      if (expandForFmea && tree.querySelector('[draggable="true"]')) setExpanded(true);
+
+      function subgroup(label, key, hasItems, collection) {
+        const header = element('div', '', 'collection-nav-header');
+        const children = element('div', '', 'collection-nav-children');
+        children.dataset.groupKey = key;
+        const toggle = element('button', '', 'collection-nav-toggle');
+        toggle.type = 'button';
+        toggle.setAttribute('aria-label', label + ' 항목');
+        const control = element('button', label);
+        control.type = 'button';
+        function setOpen(open) {
+          children.hidden = !open;
+          toggle.textContent = open ? '▾' : '▸';
+          toggle.setAttribute('aria-expanded', String(open));
+        }
+        toggle.onclick = () => setOpen(children.hidden);
+        control.onclick = collection ? () => {
+          navigate(category.id);
+          if (activeId === category.id) content.firstElementChild?.focusCollection?.(collection.id);
+        } : toggle.onclick;
+        control.prepend(createCollectionIcon(category, true));
+        setOpen((expandForFmea && hasItems) || (openGroups.get(key) ?? true));
+        header.append(toggle, control);
+        tree.append(header, children);
+        return children;
+      }
+
+      function appendItems(parent, entries) {
+        for (const item of entries) {
+          const control = element(item.id ? 'button' : 'div', item.name, 'collection-nav-item');
+          control.prepend(createCollectionIcon(category));
+          control.title = [item.type, item.source].filter(Boolean).join(' · ');
+          if (item.id) {
+            control.type = 'button';
+            control.onclick = () => {
+              navigate(category.id);
+              if (activeId !== category.id) return;
+              const row = content.querySelector('[data-collection-item-id="' + CSS.escape(item.id) + '"]');
+              row?.querySelector('input[aria-label="이름"]')?.focus();
+            };
+          }
+          setFmeaCollectionDrag(control, item, isMeasure ? 'measure' : 'failure');
+          parent.append(control);
+        }
+      }
+    }
+  }
+
   function setMenuOpen(open) {
     root.classList.toggle('menu-open', open);
     menuToggle.setAttribute('aria-expanded', String(open));
   }
 
-  function render(moduleId) {
+  function render(moduleId, options) {
     const module = modules.get(moduleId);
-    if (moduleId === activeId) {
+    if (moduleId === activeId && !options?.derived) {
+      refreshCollectionNavigation();
       setMenuOpen(false);
       sysmlWorkspace.render(moduleId, false);
       return;
@@ -361,6 +528,10 @@ function createWorkspace(root) {
     activeId = moduleId;
     module.button?.setAttribute('aria-current', 'page');
     for (const { group } of module.ancestors) group.open = true;
+    if (module.category) collectionBranches.get(moduleId).setExpanded(true);
+    if (moduleId === 'fmea') {
+      for (const { group } of modules.get(collectionCategories[0].id).ancestors) group.open = true;
+    }
     if (['safety-fta', 'safety-markov', 'markov-analysis'].includes(moduleId)) {
       for (const { group } of modules.get('sysml').ancestors) group.open = true;
     }
@@ -373,7 +544,9 @@ function createWorkspace(root) {
     document.title = module.title + ' | 안전분석 공업 수학';
     root.classList.toggle('workspace-sysml', ['sysml', 'requirements', 'safety-markov', 'markov-analysis'].includes(moduleId));
 
+    root.classList.toggle('workspace-wide', Boolean(module.category) || ['fmea', 'guidewords', 'safety-fta'].includes(moduleId));
     content.replaceChildren();
+    refreshCollectionNavigation(moduleId === 'fmea');
     if (moduleId === 'projects' || moduleId === 'sysml') {
       content.append(sysmlWorkspace[moduleId]);
     } else if (moduleId === 'safety-fta') {
@@ -383,7 +556,9 @@ function createWorkspace(root) {
     } else if (projectPages.has(moduleId)) {
       const projectData = sysmlWorkspace.projectData();
       if (projectData) {
-        const page = module.createContent(currentWorkspaceUser, projectData);
+        const page = module.category
+          ? createAnalysisCollections(currentWorkspaceUser, projectData, module.category, refreshCollectionNavigation)
+          : module.createContent(currentWorkspaceUser, projectData, options);
         content.append(page);
         page.refreshRate?.();
       } else {
@@ -419,10 +594,10 @@ function createWorkspace(root) {
     title.focus();
   }
 
-  function navigate(moduleId) {
+  function navigate(moduleId, options) {
     if (activeId === 'requirements' && moduleId !== activeId && !sysmlWorkspace.req.flushPending()) return;
     if (moduleId !== activeId) history.push(activeId);
-    render(moduleId);
+    render(moduleId, options);
   }
 
   function goBack() {

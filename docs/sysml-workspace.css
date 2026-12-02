@@ -1,12 +1,12 @@
-.workspace-sysml .workspace-main {
+:is(.workspace-sysml, .workspace-wide) .workspace-main {
   padding: clamp(.625rem, 1.6vw, 1.5rem);
 }
 
-.workspace-sysml :is(.workspace-toolbar, .module-panel, #workspace-error) {
-  max-width: 100rem;
+:is(.workspace-sysml, .workspace-wide) :is(.workspace-toolbar, .module-panel, #workspace-error) {
+  max-width: none;
 }
 
-.workspace-sysml .module-panel {
+:is(.workspace-sysml, .workspace-wide) .module-panel {
   padding: clamp(.75rem, 1.4vw, 1.25rem);
 }
 

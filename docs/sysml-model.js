@@ -321,6 +321,59 @@ const SysmlModel = (() => {
     return node?.type === 'failure' || node?.type === 'malfunction';
   }
 
+  function deriveFmeaWorksheet(project, modelId) {
+    const model = getModel(project, modelId);
+    assert(model, '분석할 SysML 모델을 찾을 수 없습니다.');
+    const stored = project.workspaceData.fmea ?? [];
+    assert(Array.isArray(stored) && stored.every(row => row && typeof row === 'object' && !Array.isArray(row)),
+      '기존 FMEA 워크시트를 읽을 수 없습니다.');
+    const nodes = new Map(model.nodes.map(node => [node.id, node]));
+    const parents = new Map([...nodes, ...model.connectors.map(edge => [edge.id, edge])]);
+    const covered = new Set();
+    const rows = [];
+    const causes = new Map();
+    const effects = new Map();
+    for (const edge of model.connectors) {
+      const source = nodes.get(edge.sourceId);
+      const target = nodes.get(edge.targetId);
+      if (edge.relation !== 'dependency' || !isFailureNode(source) || !isFailureNode(target)) continue;
+      if (!causes.has(target.id)) causes.set(target.id, new Set());
+      if (!effects.has(source.id)) effects.set(source.id, new Set());
+      causes.get(target.id).add(source.name);
+      effects.get(source.id).add(target.name);
+    }
+
+    function context(node) {
+      const fields = { structure: model.name };
+      for (let item = node; item; item = parents.get(item.parentId)) {
+        if (item.type !== 'element' && item.type !== 'function') continue;
+        fields[item.type] ??= item.name;
+        if (item !== node) covered.add(item.id);
+      }
+      return fields;
+    }
+
+    for (const node of model.nodes.filter(isFailureNode)) {
+      rows.push({
+        ...context(node), failure: node.name,
+        cause: [...(causes.get(node.id) ?? [])].join('\n'),
+        effect: [...(effects.get(node.id) ?? [])].join('\n'),
+        sysmlSource: { modelId, nodeId: node.id }
+      });
+    }
+    const targets = model.nodes.filter(node => node.type === 'element' || node.type === 'function')
+      .map(node => ({ node, fields: context(node) }));
+    for (const { node, fields } of targets) {
+      if (!covered.has(node.id)) rows.push({ ...fields, sysmlSource: { modelId, nodeId: node.id } });
+    }
+
+    const existing = new Set(stored.filter(row => row.sysmlSource?.modelId === modelId)
+      .map(row => row.sysmlSource.nodeId));
+    const added = rows.filter(row => !existing.has(row.sysmlSource.nodeId));
+    if (added.length) project.workspaceData.fmea = [...stored, ...added];
+    return { total: rows.length, added: added.length };
+  }
+
   function failureNet(model, id) {
     const nodes = new Map(model.nodes.filter(isFailureNode).map(node => [node.id, node]));
     const incoming = new Map();
@@ -576,12 +629,29 @@ const SysmlModel = (() => {
   }
 
   const collectionTypes = Object.freeze({
-    events: Object.freeze(['Hazard', 'Failure mode', 'Malfunction']),
+    events: Object.freeze(['Hazard', 'Failure mode', 'Malfunction', 'Error']),
     measures: Object.freeze(['Prevention measure', 'Detection measure', 'Safety mechanism', 'Cybersecurity Mechanism'])
   });
+  const defaultMeasureCollection = Object.freeze({ id: '', name: '기본 컬렉션' });
 
   function normalizeCollections(raw) {
-    const groups = { events: [], measures: [] };
+    const groups = { events: [], measures: [], measureCollections: [], eventCollections: [] };
+    const measureIds = new Set();
+    const eventTypes = new Map();
+    for (const entry of Array.isArray(raw?.eventCollections) ? raw.eventCollections : []) {
+      if (typeof entry?.id !== 'string' || !entry.id.trim() || eventTypes.has(entry.id) ||
+          !collectionTypes.events.includes(entry.type) || typeof entry.name !== 'string' || !entry.name.trim()) continue;
+      groups.eventCollections.push({ id: entry.id, type: entry.type, name: entry.name.trim().slice(0, limits.maxNameLength) });
+      eventTypes.set(entry.id, entry.type);
+    }
+    for (const entry of Array.isArray(raw?.measureCollections) ? raw.measureCollections : []) {
+      if (typeof entry?.id !== 'string' || !entry.id.trim() || measureIds.has(entry.id) ||
+          typeof entry.name !== 'string' || !entry.name.trim()) continue;
+      const collection = { id: entry.id, name: entry.name.trim().slice(0, limits.maxNameLength) };
+      if (entry.scope === 'measures' || entry.scope === 'mechanisms') collection.scope = entry.scope;
+      groups.measureCollections.push(collection);
+      measureIds.add(entry.id);
+    }
     const seen = new Set();
     for (const [key, types] of Object.entries(collectionTypes)) {
       const entries = Array.isArray(raw?.[key]) ? raw[key] : [];
@@ -593,9 +663,16 @@ const SysmlModel = (() => {
           description: typeof entry.description === 'string' ? entry.description.trim().slice(0, limits.maxTextLength) : '',
           source: typeof entry.source === 'string' ? entry.source.trim().slice(0, limits.maxTextLength) : ''
         };
+        // Keep historical measure occurrence ratings separate from detection ratings.
+        for (const rating of key === 'events' ? ['severity', 'occurrence'] : ['detection', 'occurrence']) {
+          if (/^(10|[1-9])$/.test(entry[rating])) item[rating] = Number(entry[rating]);
+        }
         if (key === 'measures') {
+          if (measureIds.has(entry.collectionId)) item.collectionId = entry.collectionId;
           const eventIds = new Set(groups.events.map(event => event.id));
           item.eventIds = Array.isArray(entry.eventIds) ? [...new Set(entry.eventIds.filter(id => eventIds.has(id)))] : [];
+        } else if (eventTypes.get(entry.collectionId) === entry.type) {
+          item.collectionId = entry.collectionId;
         }
         groups[key].push(item);
         seen.add(item.id);
@@ -824,8 +901,8 @@ const SysmlModel = (() => {
 
   return Object.freeze({
     schemaVersion, limits, types, modelKinds, missionTime, faultTreeProbabilityModels, faultTreeExponentialModes,
-    newId, createProject, normalizeProject, projectTitle, contentStamp, collectionTypes, normalizeCollections,
-    guidewordColumns, createGuidewordWorksheet, setGuidewordPortExclusion, guidewordRows, addGuidewordFailure,
+    newId, createProject, normalizeProject, projectTitle, contentStamp, collectionTypes, defaultMeasureCollection, normalizeCollections,
+    guidewordColumns, createGuidewordWorksheet, setGuidewordPortExclusion, guidewordRows, addGuidewordFailure, deriveFmeaWorksheet,
     getModel, addModel, renameModel, removeModel, allowedTypes, addNode, moveNode, parentOptions, setParent,
     ownsFailureDistribution, ownedFailureModes, failureModeFit, predictedFailureFit,
     connect, duplicateConnection, isFailureNode, failureNet, removeItem, arrange, arrangeFaultTree, addFaultTreeSource, createHistory

@@ -6,7 +6,7 @@
   --surface: #f5f8f9;
   --selected: #dff1ee;
   display: grid;
-  grid-template-columns: 15.5rem minmax(0, 1fr);
+  grid-template-columns: min(var(--sidebar-width, 304px), 45%) .5rem minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   height: 100vh;
   height: 100dvh;
@@ -38,7 +38,8 @@
 }
 
 .workspace-account {
-  max-width: 50%;
+  max-width: 72%;
+  flex-wrap: wrap;
   font-size: .875rem;
 }
 
@@ -47,6 +48,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.workspace-header #current-project {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(100%, 20rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 #account {
@@ -99,10 +108,21 @@
   background: #fff;
 }
 
+#sidebar-splitter {
+  cursor: col-resize;
+  touch-action: none;
+  background: var(--line);
+}
+
+#sidebar-splitter:is(:hover, :focus-visible, :active) {
+  background: #53938e;
+}
+
 #module-nav,
 .submenu {
   display: grid;
   gap: .125rem;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 #module-nav :is(button, summary) {
@@ -113,6 +133,7 @@
   border-radius: .4rem;
   line-height: 1.25;
   text-align: left;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 
@@ -250,7 +271,7 @@
     display: inline-block;
   }
 
-  .sidebar {
+  :is(.sidebar, #sidebar-splitter) {
     display: none;
   }
 
@@ -286,17 +307,49 @@
   font-weight: 700;
 }
 
-.fmea-scroll { max-width: 100%; overflow-x: auto; }
-.fmea-scroll table { border-collapse: collapse; border-spacing: 0; }
+.fmea-panel { container-type: inline-size; }
+
+.fmea-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  scroll-padding-inline-start: 0;
+}
+
+.fmea-scroll table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.fmea-scroll.worksheet-freeze {
+  scroll-padding-inline-start: var(--worksheet-frozen-width);
+}
+
+.fmea-scroll.worksheet-freeze :is(th, td):nth-child(-n+4) {
+  position: sticky;
+  z-index: 1;
+}
+
+.fmea-scroll.worksheet-freeze td:nth-child(-n+4) { background: #fff; }
+.fmea-scroll td.range-selected,
+.fmea-scroll.worksheet-freeze td.range-selected { background: #dbeafe; }
+.fmea-scroll.worksheet-freeze :is(th, td):nth-child(1) { left: var(--worksheet-left-0); }
+.fmea-scroll.worksheet-freeze :is(th, td):nth-child(2) { left: var(--worksheet-left-1); }
+.fmea-scroll.worksheet-freeze :is(th, td):nth-child(3) { left: var(--worksheet-left-2); }
+.fmea-scroll.worksheet-freeze :is(th, td):nth-child(4) {
+  left: var(--worksheet-left-3);
+  border-right-color: #64818b;
+  box-shadow: 3px 0 4px #152c3c30;
+}
+
 .fmea-scroll th, .fmea-scroll td { border: 1px solid #bdcad5; }
-.fmea-scroll th { padding: .35rem .5rem; background: #edf3f8; white-space: nowrap; }
+.fmea-scroll th { padding: .35rem .65rem .35rem .35rem; background: #edf3f8; overflow-wrap: anywhere; }
 .fmea-scroll td { padding: 0; vertical-align: top; cursor: cell; user-select: none; }
-.fmea-scroll td.range-selected { background: #dbeafe; }
 .fmea-scroll td:focus-within { outline: 2px solid #4478ae; outline-offset: -2px; }
-.fmea-scroll :is(textarea, select) {
+.fmea-scroll :is(textarea, select, input, output) {
   display: block;
   box-sizing: border-box;
   width: 100%;
+  min-width: 0;
   margin: 0;
   padding: .35rem .5rem;
   border: 0;
@@ -309,13 +362,71 @@
   line-height: 1.35;
 }
 .fmea-scroll textarea {
-  min-width: 12rem;
   height: 3.4em;
   resize: none;
 }
 .fmea-scroll textarea:not(:focus) { pointer-events: none; }
 .fmea-scroll textarea:focus { user-select: text; }
-.fmea-scroll select { min-width: 5rem; cursor: pointer; }
+.fmea-scroll select { cursor: pointer; }
+.fmea-scroll output { overflow-wrap: anywhere; }
+.fmea-row-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: .3rem;
+  border: 1px solid #aebecb;
+  border-radius: .35rem;
+  background: #fff;
+  box-shadow: 0 4px 14px #152c3c30;
+}
+.fmea-row-menu button { min-width: 6rem; padding: .35rem .6rem; color: #9c2b26; }
+.resizable-worksheet { table-layout: fixed; }
+.resizable-worksheet thead th { position: relative; }
+.worksheet-column-resize {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.worksheet-column-resize:is(:hover, :focus-visible) { background: #5491bd; }
+.collection-nav-header {
+  display: grid;
+  grid-template-columns: 1.65rem minmax(0, 1fr);
+  align-items: center;
+}
+#module-nav .collection-nav-toggle { min-height: 2rem; padding: .25rem; text-align: center; }
+.collection-nav-tree, .collection-nav-children {
+  margin-inline-start: .8rem;
+  padding-inline-start: .4rem;
+  border-inline-start: 1px solid var(--line);
+}
+#module-nav .collection-nav-tree :is(button, summary), .collection-nav-item {
+  min-height: 1.9rem;
+  padding: .35rem .4rem;
+  overflow-wrap: anywhere;
+}
+#module-nav .collection-nav-item { cursor: grab; }
+#module-nav .collection-nav-add { color: #245b79; font-weight: 650; }
+.collection-nav-empty { margin: .3rem .4rem; font-size: .875rem; }
+.collection-icon, .collection-glyph {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.25em;
+  margin-inline-end: .45em;
+  font-weight: 700;
+  line-height: 1;
+}
+.collection-icon {
+  height: 1.3em;
+  border: 2px solid currentColor;
+  border-radius: .18rem;
+  color: #a32926;
+  background: #fff1ef;
+}
+.collection-icon[data-family="measures"] { color: #176b4a; background: #e9f7ef; }
+.collection-icon[data-family="mechanism"] { color: #205b8f; background: #edf5ff; }
+.collection-icon .collection-glyph { margin: 0; min-width: 0; color: inherit; }
 .mc-inputs, .mc-charts { display: grid; gap: .8rem; grid-template-columns: repeat(auto-fit,minmax(min(100%,18rem),1fr)); margin: 1rem 0; }
 .mc-inputs fieldset { min-width: 0; border: 1px solid var(--line); padding: .75rem; }
 .mc-lab .expo-actions { margin-top: 1rem; }
@@ -400,6 +511,32 @@
   overflow-wrap: anywhere;
 }
 .collection-scroll th { background: #eaf3f5; }
+.collection-grid-help { margin: 0; color: #415764; }
+.collection-grid-scroll table { border-collapse: separate; border-spacing: 0; }
+.collection-grid-scroll :is(th, td) { border: 1px solid #bdcad5; }
+.collection-grid-scroll th { padding: .35rem .7rem .35rem .4rem; background: #edf3f8; }
+.collection-grid-scroll td { padding: 0; cursor: cell; }
+.collection-grid-scroll td[colspan] { padding: .45rem; }
+.collection-grid-scroll .worksheet-cell-selected { background: #dbeafe; }
+.collection-grid-scroll td:focus-within { outline: 2px solid #4478ae; outline-offset: -2px; }
+.collection-grid-scroll .collection-actions { padding: .3rem; gap: .25rem; }
+.collection-edit-row :is(input:not([type="checkbox"]), textarea, select) {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: .35rem .4rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.collection-edit-row :is(input, textarea, select):focus { outline: none; }
+.collection-edit-row textarea { resize: vertical; }
+.collection-edit-row button:disabled { opacity: .55; cursor: default; }
+.collection-row-links { padding: .35rem .4rem; }
+.collection-row-links summary { cursor: pointer; overflow-wrap: anywhere; }
 .collection-dialog { width: min(38rem, calc(100% - 2rem)); }
 .collection-dialog .collection-actions { justify-content: flex-end; }
 .collection-dialog .collection-actions button, .analysis-collections button, .guideword-page button {
@@ -421,13 +558,14 @@
 .guideword-page select { max-width: 100%; padding: .35rem .5rem; }
 .guideword-failures { margin: 0; padding-inline-start: 1rem; }
 .guideword-failures small { display: block; white-space: pre-wrap; }
-.guideword-matrix { min-width: 69rem; table-layout: fixed; }
-.guideword-matrix :is(thead, tbody) tr > th:first-child {
+.guideword-matrix :is(th, td) { overflow-wrap: anywhere; }
+.worksheet-freeze .guideword-matrix :is(thead, tbody) tr > th:first-child {
   position: sticky;
   left: 0;
-  width: 11rem;
+  z-index: 1;
   background: #eaf3f5;
 }
+.guideword-matrix thead th { padding-inline-end: .7rem; }
 .guideword-matrix td, .guideword-matrix th { border-right: 1px solid #d7e1e5; }
 .guideword-matrix .guideword-failures:empty { display: none; }
 .guideword-cell-form { display: flex; gap: .25rem; margin-top: .35rem; }

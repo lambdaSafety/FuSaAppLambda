@@ -21,3 +21,44 @@ test('project collections retain typed entries and valid measure links through s
   history.undo();
   assert.deepEqual(history.value.workspaceData.collections, saved);
 });
+
+test('projects retain Error ratings and named measure collections alongside legacy entries', () => {
+  const project = sysml.createProject();
+  project.workspaceData.collections = {
+    events: [
+      { id: 'error-1', type: 'Error', name: 'Incorrect calibration', severity: 8, occurrence: '3', collectionId: 'calibration' },
+      { id: 'hazard-1', type: 'Hazard', name: 'Overheating', severity: 11, collectionId: 'calibration' }
+    ],
+    eventCollections: [{ id: 'calibration', type: 'Error', name: ' Calibration errors ' }],
+    measureCollections: [
+      { id: 'thermal', name: ' Thermal controls ' },
+      { id: 'interlocks', name: 'Interlocks', scope: 'mechanisms' }
+    ],
+    measures: [
+      { id: 'legacy', type: 'Detection measure', name: 'Inspect wiring' },
+      { id: 'cutoff', type: 'Safety mechanism', name: 'Thermal cutoff',
+        collectionId: 'thermal', detection: '5', occurrence: 2, eventIds: ['error-1'] },
+      { id: 'old', type: 'Prevention measure', name: 'Guardrail', collectionId: 'missing', occurrence: 0 }
+    ]
+  };
+  const saved = sysml.normalizeProject(JSON.parse(JSON.stringify(project))).workspaceData.collections;
+  assert.equal(saved.events[0].type, 'Error');
+  assert.equal(saved.events[0].severity, 8);
+  assert.equal(saved.events[0].occurrence, 3);
+  assert.equal(saved.events[0].collectionId, 'calibration');
+  assert.equal(saved.events[1].severity, undefined);
+  assert.equal(saved.events[1].collectionId, undefined);
+  assert.deepEqual(saved.eventCollections, [{ id: 'calibration', type: 'Error', name: 'Calibration errors' }]);
+  assert.deepEqual(saved.measureCollections, [
+    { id: 'thermal', name: 'Thermal controls' },
+    { id: 'interlocks', name: 'Interlocks', scope: 'mechanisms' }
+  ]);
+  assert.equal(saved.measures[0].collectionId, undefined);
+  assert.equal(saved.measures[1].collectionId, 'thermal');
+  assert.equal(saved.measures[1].occurrence, 2);
+  assert.equal(saved.measures[1].detection, 5);
+  assert.deepEqual(saved.measures[1].eventIds, ['error-1']);
+  assert.equal(saved.measures[2].collectionId, undefined);
+  assert.equal(saved.measures[2].occurrence, undefined);
+  assert.equal(saved.measures[0].detection, undefined);
+});
