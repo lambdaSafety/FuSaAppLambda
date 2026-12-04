@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const model = require('../docs/sysml-model.js');
 
 const runtime = vm.createContext({});
-for (const file of ['expo-model.js', 'fta-analysis.js']) {
+for (const file of ['expo-model.js', 'markov-model.js', 'markov-analysis.js', 'fta-analysis.js']) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../docs', file), 'utf8'), runtime);
 }
 const { evaluateFaultTree, faultTreeCutSets } = runtime;
@@ -120,7 +120,31 @@ test('zero rates, impossible thresholds and repeated inputs are handled explicit
   assert.throws(() => evaluateFaultTree(diagram), /초과/);
   diagram.nodes.find(node => node.id === 'gate').threshold = 2;
   diagram.connectors.push({ sourceId: 'a', targetId: 'gate' });
-  assert.throws(() => evaluateFaultTree(diagram), /동일한 기본 이벤트/);
+  for (const node of diagram.nodes.slice(0, 3)) {
+    Object.assign(node, { probabilityModel: 'fixed', probability: 0.2 });
+  }
+  // Voting has four signals (A, B, C, A), so either A or both B and C suffice.
+  const shared = evaluateFaultTree(diagram);
+  near(shared.get('top').probability, 0.2 + 0.8 * 0.2 ** 2);
+  const [{ rows }] = faultTreeCutSets(diagram, [diagram.nodes.at(-1)], shared);
+  assert.deepEqual(Array.from(rows, row => row.names.join(',')), ['a', 'b,c']);
+});
+
+test('separate FTA basic events for the same SysML source cannot be combined as independent inputs', () => {
+  const diagram = tree('and');
+  const [a, b, c] = diagram.nodes;
+  for (const node of [a, b, c]) {
+    Object.assign(node, { probabilityModel: 'fixed', probability: 0.1 });
+  }
+  a.source = { modelId: 'system', nodeId: 'mode' };
+  b.source = { ...a.source };
+  assert.throws(() => evaluateFaultTree(diagram), /gate.*‘a’.*‘b’.*동일한 SysML 고장/);
+
+  b.source.modelId = 'another-system';
+  near(evaluateFaultTree(diagram).get('top').probability, 0.001);
+
+  diagram.connectors.find(edge => edge.sourceId === 'b').sourceId = 'a';
+  near(evaluateFaultTree(diagram).get('top').probability, 0.01);
 });
 
 test('minimal cut sets for two-input OR and AND and three-input voting', () => {
@@ -179,4 +203,137 @@ test('repair and monitoring reuse the reliability probability and entry frequenc
   assert.equal(saved.nodes[1].inspectionInterval, 250);
   monitoring.derivedPercent = 101;
   assert.throws(() => model.normalizeProject(project), /0~100%/);
+});
+
+function gateDiagram(type, inputs, properties = {}, time = 5) {
+  const gate = { id: 'gate', name: type.toUpperCase(), type, ...properties };
+  const source = inputs.map(([kind, fields], index) => ({
+    id: 'input-' + index, name: 'Input ' + index, type: kind, x: index * 100, ...fields
+  }));
+  return {
+    id: 'main', missionTime: time, nodes: [...source, gate],
+    connectors: source.map(node => ({ sourceId: node.id, targetId: gate.id }))
+  };
+}
+
+const fixed = (probability, type = 'event') => [type, { probabilityModel: 'fixed', probability }];
+const exponential = failureRate => ['event', { probabilityModel: 'exponential', exponentialMode: 'non-repair', failureRate }];
+
+test('static gates implement their truth conditions and validate input counts', () => {
+  for (const [type, inputs, expected, fields] of [
+    ['or', [fixed(0.2), fixed(0.3)], 0.44],
+    ['and', [fixed(0.2), fixed(0.3)], 0.06],
+    ['voting', [fixed(0.2), fixed(0.3)], 0.06, { threshold: 2 }],
+    ['xor', [fixed(0.2), fixed(0.3)], 0.38],
+    ['not', [fixed(0.2)], 0.8],
+    ['nor', [fixed(0.2), fixed(0.3)], 0.56],
+    ['nand', [fixed(0.2), fixed(0.3)], 0.94],
+    ['inhibit', [fixed(0.2), fixed(0.3, 'conditional')], 0.06]
+  ]) {
+    const diagram = gateDiagram(type, inputs, fields);
+    const results = evaluateFaultTree(diagram);
+    near(results.get('gate').probability, expected);
+    const [cutSets] = faultTreeCutSets(diagram, [diagram.nodes.at(-1)], results);
+    if (['xor', 'not', 'nor', 'nand'].includes(type)) {
+      assert.match(cutSets.reason, /최소 컷셋/);
+      assert.equal(cutSets.rows.length, 0);
+    }
+    diagram.connectors.pop();
+    assert.throws(() => evaluateFaultTree(diagram), /입력 수/);
+  }
+  assert.throws(() => evaluateFaultTree(gateDiagram('inhibit', [fixed(0.2), fixed(0.3)])), /조건 이벤트/);
+  assert.throws(() => evaluateFaultTree(gateDiagram('xor', [fixed(0.2), fixed(0.3), fixed(0.4)])), /정확히 2개/);
+});
+
+test('house and zero events are constants and undeveloped events need an explicit probability', () => {
+  const diagram = gateDiagram('or', [['house', { houseOn: true }], ['zero', {}]]);
+  const results = evaluateFaultTree(diagram);
+  assert.equal(results.get('gate').probability, 1);
+  const [{ rows }] = faultTreeCutSets(diagram, [diagram.nodes.at(-1)], results);
+  assert.equal(rows[0].order, 0);
+  assert.equal(rows[0].probability, 1);
+  diagram.nodes[0].houseOn = false;
+  assert.equal(evaluateFaultTree(diagram).get('gate').probability, 0);
+  diagram.nodes[0].type = 'undeveloped';
+  diagram.nodes[0].probabilityModel = 'fixed';
+  diagram.nodes[0].probability = null;
+  assert.throws(() => evaluateFaultTree(diagram), /Input 0.*이벤트 확률/);
+});
+
+test('continuous repair can enter a complemented event', () => {
+  const [type, fields] = exponential(0.2);
+  const diagram = gateDiagram('not', [[type, { ...fields, exponentialMode: 'repair', repairRate: 0.3 }]]);
+  const results = evaluateFaultTree(diagram);
+  const failed = 0.4 * -Math.expm1(-2.5);
+  near(results.get('gate').probability, 1 - failed);
+  near(results.get('gate').frequency, 0.3 * failed);
+  near(results.get('gate').recovery, 0.2 * (1 - failed));
+});
+
+test('cross-diagram transfer shares the original event and detects reference cycles', () => {
+  const source = {
+    id: 'source', missionTime: 5,
+    nodes: [
+      { id: 'basic', name: 'Shared', type: 'event', probabilityModel: 'fixed', probability: 0.35 },
+      { id: 'out', name: 'Out', type: 'transfer', transferDirection: 'out' }
+    ],
+    connectors: [{ sourceId: 'basic', targetId: 'out' }]
+  };
+  const reference = ['transfer', { transferDirection: 'in', transferTargetDiagramId: 'source', transferTargetId: 'out' }];
+  const main = gateDiagram('or', [reference, reference]);
+  let results = evaluateFaultTree(main, [main, source]);
+  near(results.get('gate').probability, 0.35);
+  const [{ rows }] = faultTreeCutSets(main, [main.nodes.at(-1)], results, [main, source]);
+  assert.deepEqual(Array.from(rows, row => row.names.join(',')), ['Shared']);
+
+  main.nodes.at(-1).type = 'xor';
+  results = evaluateFaultTree(main, [main, source]);
+  assert.equal(results.get('gate').probability, 0);
+
+  source.nodes.push({ id: 'cycle', name: 'Cycle', type: 'transfer', transferDirection: 'in', transferTargetId: 'out' });
+  source.connectors[0].sourceId = 'cycle';
+  assert.throws(() => evaluateFaultTree(main, [main, source]), /순환/);
+});
+
+test('PAND and SEQ assign probability only to the specified left-to-right sequence', () => {
+  const diagram = gateDiagram('pand', [exponential(0.2), exponential(0.1)]);
+  const expected = -Math.expm1(-0.5) - -Math.expm1(-1.5) / 3;
+  const result = evaluateFaultTree(diagram).get('gate');
+  near(result.probability, expected);
+  near(result.frequency, 0.1 * Math.exp(-0.5) * -Math.expm1(-1));
+  diagram.connectors.reverse();
+  near(evaluateFaultTree(diagram).get('gate').probability, expected);
+  diagram.nodes[0].x = 200;
+  near(evaluateFaultTree(diagram).get('gate').probability, -Math.expm1(-1) - 2 * -Math.expm1(-1.5) / 3);
+  const conditioned = gateDiagram('pand', [exponential(0.2), fixed(0.4, 'conditional'), exponential(0.1)]);
+  const conditionedResult = evaluateFaultTree(conditioned).get('gate');
+  near(conditionedResult.probability, 0.4 * result.probability);
+  near(conditionedResult.frequency, 0.4 * result.frequency);
+  assert.throws(() => evaluateFaultTree(gateDiagram('pand', [exponential(0.2), fixed(0.4, 'conditional')])), /순서를 평가할 입력/);
+  assert.throws(() => evaluateFaultTree(gateDiagram('seq', [exponential(0.2), exponential(0.2)])), /3개 이상/);
+  const seq = gateDiagram('seq', Array.from({ length: 3 }, () => exponential(0.2)));
+  const seqResult = evaluateFaultTree(seq);
+  near(seqResult.get('gate').probability, (-Math.expm1(-1)) ** 3 / 6);
+  const [cutSets] = faultTreeCutSets(seq, [seq.nodes.at(-1)], seqResult);
+  assert.match(cutSets.reason, /최소 컷셋/);
+  assert.throws(() => evaluateFaultTree(gateDiagram('pand', [fixed(0.2), exponential(0.3)])), /비수리 지수분포/);
+});
+
+test('SPARE models cold, warm and hot operation and validates required active components', () => {
+  const fixedFactor = 0.5;
+  const input = [exponential(0.2), exponential(0.2)];
+  for (const [spareMode, probability, frequency] of [
+    ['cold', 1 - 2 * Math.exp(-1), 0.2 * Math.exp(-1)],
+    ['warm', 1 - (3 * Math.exp(-1) - 2 * Math.exp(-1.5)), 0.6 * (Math.exp(-1) - Math.exp(-1.5))],
+    ['hot', (-Math.expm1(-1)) ** 2, 0.4 * Math.exp(-1) * -Math.expm1(-1)]
+  ]) {
+    const diagram = gateDiagram('spare', input, { spareMode, standbyFactor: fixedFactor });
+    const result = evaluateFaultTree(diagram).get('gate');
+    near(result.probability, probability);
+    near(result.frequency, frequency);
+  }
+  const rates = [exponential(0.2), exponential(0.1)];
+  const cold = gateDiagram('spare', rates, { spareMode: 'cold' });
+  near(evaluateFaultTree(cold).get('gate').probability, 1 - (2 * Math.exp(-0.5) - Math.exp(-1)));
+  assert.throws(() => evaluateFaultTree(gateDiagram('spare', input, { spareRequired: 3 })), /입력 수 2.*초과/);
 });

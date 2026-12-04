@@ -6,7 +6,8 @@ const Iec61709 = (() => {
         'Digital logic families and bus interfaces, bus driver and receiver circuits', 'Analog ICs',
         'Application-specific ICs (ASICs)']],
     ['Discrete semiconductors', '§7 · Tables 16–24',
-      ['Transistors common, low frequency', 'Transistors, microwave', 'Diodes', 'Power semiconductors']],
+      ['Specialized and custom-made power semiconductors'],
+      '특수·맞춤형 전력 반도체의 기준 조건은 제조사에 확인해야 합니다 (표 19).'],
     ['Optoelectronic components', '§8 · Tables 25–35',
       ['Optoelectronic semiconductor signal receivers', 'LEDs, IREDs, laser diodes and transmitter components',
         'Optocouplers and light barriers', 'Passive optical components', 'Transceiver, transponder and optical sub-equipment']],
@@ -50,8 +51,70 @@ const Iec61709 = (() => {
     }
   }
 
+  // §7: Table 20 voltage constants and Table 22 temperature constants.
+  const transistorVoltage = [0.5, 8, 1.4];
+  const junctionTemperature = [0.9, 0.3, 0.7];
+  const diodeTemperature = [1, 0.4, null];
+  function addDiscrete(table, labelPrefix, equation, temperature, voltage, rows) {
+    for (const [id, label, Theta_ref] of rows) {
+      models.push({ id, label: labelPrefix + ' / ' + label, category: 'Discrete semiconductors',
+        section: '§7 · Tables ' + table + ', 20–24', Theta_ref, temperature, voltage, equation,
+        junction: true });
+    }
+  }
+  addDiscrete(16, 'Transistors common, low frequency', 13, junctionTemperature, transistorVoltage, [
+    ['bipolar-universal', 'Bipolar, universal', 55],
+    ['transistor-arrays', 'Transistor arrays', 55],
+    ['bipolar-low-power', 'Bipolar, low power', 85],
+    ['bipolar-power', 'Bipolar, power', 100],
+    ['junction-fet', 'FET junction', 55],
+    ['mos-fet', 'MOS', 55],
+    ['sipmos', 'MOS power (SIPMOS)', 100]
+  ]);
+  addDiscrete(17, 'Transistors, microwave', 13, junctionTemperature, transistorVoltage, [
+    ['microwave-bipolar-signal', 'Bipolar wide band, small signal', 55],
+    ['microwave-bipolar-power', 'Bipolar power', 125],
+    ['gaas-low-noise', 'GaAs FET small signal low noise', 95],
+    ['gaas-medium', 'GaAs FET medium power', 110],
+    ['gaas-high', 'GaAs FET high power', 145],
+    ['microwave-mosfet-signal', 'MOSFET wide band, small signal', 55],
+    ['microwave-mosfet-power', 'MOSFET power', 125]
+  ]);
+  addDiscrete(18, 'Diodes', 14, diodeTemperature, null, [
+    ['universal-diode', 'Universal diode (also with avalanche characteristics)', 55],
+    ['schottky-diode', 'Schottky diode', 55],
+    ['limiting-diode', 'Limiting diode (suppressor diode)', 40],
+    ['zener-protection', 'Zener diode (Ptot < 1 W) voltage protection', 40],
+    ['zener-stabilization', 'Zener diode, power stabilization', 100],
+    ['high-voltage-rectifier', 'High-voltage rectifier diode', 85]
+  ]);
+  addDiscrete(18, 'Diodes', 14, junctionTemperature, null, [
+    ['reference-diode', 'Reference diode', 45],
+    ['detector-diode', 'Microwave diode, small signal detector diode', 45],
+    ['capacitance-diode', 'Microwave diode, small signal capacitance diode', 45],
+    ['mixer-diode', 'Microwave diode, small signal mixer diode', 70],
+    ['pin-diode-signal', 'Microwave diode, small signal pin diode', 55],
+    ['storage-varactor', 'Microwave diode, power storage varactor', 100],
+    ['gunn-diode', 'Microwave diode, power gun diode', 160],
+    ['impatt-diode', 'Microwave diode, power impatt diode', 180],
+    ['pin-diode-power', 'Microwave diode, power pin diode', 100]
+  ]);
+  addDiscrete(19, 'Power semiconductors', 14, diodeTemperature, null, [
+    ['power-rectifier-diodes', 'Rectifier diodes (also with avalanche characteristics)', 70],
+    ['rectifier-bridges', 'Rectifier bridges', 85],
+    ['power-schottky', 'Schottky diodes', 85],
+    ['thyristors', 'Thyristors', 85],
+    ['triacs-diacs', 'Triacs, diacs', 85]
+  ]);
+
   // Printed pages 47–49, Tables 41–43.
-  add('Resistors and resistor networks', '§10 · 표 41–43', [0.873, 0.16, 0.44], [
+  const resistorCategory = 'Resistors and resistor networks';
+  const table43Temperatures = [25, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 125];
+  const table43 = {
+    55: [0.49, 0.56, 0.71, 0.89, 1.1, 1.4, 1.8, 2.2, 2.8, 3.6, 4.6, 5.1],
+    85: [0.25, 0.28, 0.35, 0.45, 0.56, 0.71, 0.89, 1.1, 1.4, 1.8, 2.3, 2.6]
+  };
+  add(resistorCategory, '§10 · 표 41–43', [0.873, 0.16, 0.44], [
     ['carbon-film', 'Carbon film', 55],
     ['metal-film', 'Metal film', 55],
     ['hybrid-thin-film', 'Deposited thin film resistors for hybrid circuits', 55],
@@ -152,7 +215,11 @@ const Iec61709 = (() => {
     const z = theta => (1 / 313 - 1 / (theta + 273)) / 8.616e-5;
     const thermal = theta => A * Math.exp(Ea1 * z(theta)) +
       (Ea2 === null ? 0 : (1 - A) * Math.exp(Ea2 * z(theta)));
-    const pi_T = thermal(Theta_op) / thermal(model.Theta_ref);
+    const tableIndex = model.category === resistorCategory
+      ? Theta_op <= 25 ? 0 : table43Temperatures.findIndex(theta => Math.abs(theta - Theta_op) < 1e-9)
+      : -1;
+    const tabulated = tableIndex >= 0 ? table43[model.Theta_ref]?.[tableIndex] : undefined;
+    const pi_T = tabulated ?? thermal(Theta_op) / thermal(model.Theta_ref);
     let pi_U = 1;
     let U_ref;
     if (model.voltage) {
@@ -164,7 +231,7 @@ const Iec61709 = (() => {
     const fit = lambda_ref * pi_T * pi_U * amount;
     if (!Number.isFinite(fit) || !Number.isFinite(pi_T) || pi_T <= 0)
       throw new Error('계산 범위를 벗어났습니다. 입력을 확인하세요.');
-    return { fit, inputs, Theta_op, pi_T, pi_U, U_ref };
+    return { fit, inputs, Theta_op, pi_T, pi_U, U_ref, pi_T_source: tabulated === undefined ? '식 (6)' : '표 43' };
   }
 
   return { categories, models, fields, inputKeys, calculate };

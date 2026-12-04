@@ -30,6 +30,7 @@ function createReqWorkspace({ project, edit, requestModel, renameModel, removeMo
   let navStamp = '';
   let lastData;
   let lastSwitching;
+  let linkButton;
   const pendingForms = [];
   const canvas = createSysmlCanvas({
     nodeTypes: Object.fromEntries(Object.entries(kinds).map(([kind, label]) => [kind, { label }])),
@@ -42,7 +43,13 @@ function createReqWorkspace({ project, edit, requestModel, renameModel, removeMo
       else select(null);
     },
     onConnect: (source, target) => commitLink(source, target, relation),
-    onLinkCancelled: () => { linking = false; sourceId = null; paint(); },
+    onLinkCancelled: () => {
+      linking = false;
+      sourceId = null;
+      linkButton?.setAttribute('aria-pressed', 'false');
+      setNotice('');
+      paint();
+    },
     onCanvasMenu(event, id, point, edgeId) {
       if (edgeId) showLink(edgeId);
       else if (id) select(id);
@@ -55,6 +62,11 @@ function createReqWorkspace({ project, edit, requestModel, renameModel, removeMo
     onResize(id, size) { updateBox(id, size); }
   });
   canvas.element.classList.add('req-canvas');
+  element.addEventListener('keydown', event => {
+    if (view !== 'diagram' || !model() || event.defaultPrevented || event.isComposing || event.key !== 'Escape' ||
+        event.target.closest('input, textarea, select, [contenteditable]')) return;
+    if (canvas.cancel()) event.preventDefault();
+  });
 
   function data() { return project()?.requirements; }
   function model() { return data()?.models.find(item => item.id === modelId); }
@@ -526,16 +538,16 @@ function createReqWorkspace({ project, edit, requestModel, renameModel, removeMo
     const types = diagram().type === 'gsn' ? ['SUPPORTED_BY', 'IN_CONTEXT_OF'] : linkTypes.filter(type => !['SUPPORTED_BY', 'IN_CONTEXT_OF', 'REFERENCES'].includes(type));
     const type = selectControl(linkOptions(types), types.includes(relation) ? relation : types[0], '커넥터 유형');
     type.addEventListener('change', () => { if (linking) relation = type.value; });
-    const link = button('커넥터', () => {
+    linkButton = button('커넥터', () => {
       linking = !linking;
-      link.setAttribute('aria-pressed', String(linking));
+      linkButton.setAttribute('aria-pressed', String(linking));
       relation = type.value;
       sourceId = null;
       setNotice('');
       paint();
     }, { icon: 'connector' });
-    link.setAttribute('aria-pressed', String(linking));
-    palette.append(type, link);
+    linkButton.setAttribute('aria-pressed', String(linking));
+    palette.append(type, linkButton, canvas.zoomControls);
     const grid = el('div', 'req-editor-grid');
     grid.append(canvas.element, renderInspector());
     body.append(diagrams, palette, grid);

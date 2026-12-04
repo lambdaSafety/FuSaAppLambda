@@ -1,5 +1,53 @@
 const sysmlDragType = 'application/x-sysml-item';
 
+function bindDiagramZoom(viewport, surface) {
+  const step = 1.15;
+  let zoom = 1;
+  const controls = document.createElement('div');
+  controls.className = 'diagram-zoom';
+  controls.setAttribute('role', 'group');
+  controls.setAttribute('aria-label', '다이어그램 배율');
+
+  function button(text, label, action) {
+    const control = document.createElement('button');
+    control.type = 'button';
+    control.textContent = text;
+    control.title = label;
+    control.setAttribute('aria-label', label);
+    control.addEventListener('click', action);
+    controls.append(control);
+    return control;
+  }
+
+  button('−', '축소', () => set(zoom / step));
+  const reset = button('100%', '배율을 100%로 복원', () => set(1));
+  button('+', '확대', () => set(zoom * step));
+
+  function set(value, x = viewport.clientWidth / 2, y = viewport.clientHeight / 2) {
+    const next = Math.max(0.25, Math.min(3, value));
+    if (next === zoom) return;
+    const worldX = (viewport.scrollLeft + x) / zoom;
+    const worldY = (viewport.scrollTop + y) / zoom;
+    zoom = next;
+    surface.style.zoom = zoom;
+    reset.textContent = Math.round(zoom * 100) + '%';
+    reset.setAttribute('aria-label', '현재 배율 ' + reset.textContent + ', 100%로 복원');
+    viewport.scrollLeft = worldX * zoom - x;
+    viewport.scrollTop = worldY * zoom - y;
+  }
+
+  viewport.addEventListener('wheel', event => {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    if (!event.deltaY) return;
+    const bounds = viewport.getBoundingClientRect();
+    const x = event.clientX - bounds.left - viewport.clientLeft;
+    const y = event.clientY - bounds.top - viewport.clientTop;
+    set(zoom * (event.deltaY < 0 ? step : 1 / step), x, y);
+  }, { passive: false });
+  return { controls, get: () => zoom, set };
+}
+
 function setSysmlDragData(event, item) {
   event.dataTransfer.setData(sysmlDragType, JSON.stringify(item));
   event.dataTransfer.effectAllowed = 'copy';
@@ -68,6 +116,7 @@ function createSysmlCanvas({
   empty.className = 'sysml-canvas-empty';
   surface.append(lines, cards, labels, empty);
   viewport.append(surface);
+  const zoom = bindDiagramZoom(viewport, surface);
 
   let model = null;
   let selection = null;
@@ -343,6 +392,7 @@ function createSysmlCanvas({
     sizeSurface();
     drawConnectors();
     if (switching) {
+      zoom.set(1);
       viewport.scrollLeft = 0;
       viewport.scrollTop = 0;
       return;
@@ -355,8 +405,8 @@ function createSysmlCanvas({
   function pointAt(event) {
     const rect = surface.getBoundingClientRect();
     return {
-      x: Math.max(0, Math.round(event.clientX - rect.left)),
-      y: Math.max(0, Math.round(event.clientY - rect.top))
+      x: Math.max(0, Math.round((event.clientX - rect.left) / zoom.get())),
+      y: Math.max(0, Math.round((event.clientY - rect.top) / zoom.get()))
     };
   }
 
@@ -367,14 +417,14 @@ function createSysmlCanvas({
 
   function getCenter() {
     return {
-      x: Math.round(viewport.scrollLeft + viewport.clientWidth / 2),
-      y: Math.round(viewport.scrollTop + viewport.clientHeight / 2)
+      x: Math.round((viewport.scrollLeft + viewport.clientWidth / 2) / zoom.get()),
+      y: Math.round((viewport.scrollTop + viewport.clientHeight / 2) / zoom.get())
     };
   }
 
   function setCenter(point) {
-    viewport.scrollLeft = point ? point.x - viewport.clientWidth / 2 : 0;
-    viewport.scrollTop = point ? point.y - viewport.clientHeight / 2 : 0;
+    viewport.scrollLeft = point ? point.x * zoom.get() - viewport.clientWidth / 2 : 0;
+    viewport.scrollTop = point ? point.y * zoom.get() - viewport.clientHeight / 2 : 0;
   }
 
   function centerOn(id) {
@@ -461,6 +511,19 @@ function createSysmlCanvas({
     }
   }
 
+  function cancel() {
+    if (drag) {
+      const { card, id, pointerId } = drag;
+      endDrag({ pointerId }, false);
+      suppressedClick = id;
+      if (card.hasPointerCapture(pointerId)) card.releasePointerCapture(pointerId);
+      return true;
+    }
+    if (!linking || !onLinkCancelled) return false;
+    onLinkCancelled();
+    return true;
+  }
+
   viewport.addEventListener('pointerup', (event) => endDrag(event, true));
   viewport.addEventListener('pointercancel', (event) => endDrag(event, false));
   viewport.addEventListener('lostpointercapture', (event) => endDrag(event, false));
@@ -484,9 +547,8 @@ function createSysmlCanvas({
       event.preventDefault();
       onSelect({ kind: 'edge', id: edgeId });
     }
-    if (linking && event.key === 'Escape') {
+    if (event.key === 'Escape' && !event.isComposing && cancel()) {
       event.preventDefault();
-      onLinkCancelled?.();
     }
   });
 
@@ -529,5 +591,26 @@ function createSysmlCanvas({
     onCanvasMenu(event, nodeId, limitPosition(pointAt(event)), edgeId);
   });
 
-  return { element: viewport, render, getCenter, setCenter, centerOn };
+  return { element: viewport, zoomControls: zoom.controls, render, getCenter, setCenter, centerOn, cancel };
+}
+function createDiagramDeleteMenu(parent) {
+  const menu = document.createElement('div');
+  menu.className = 'sysml-context-menu diagram-delete-menu';
+  menu.setAttribute('popover', 'auto');
+  parent.append(menu);
+  return (event, label, remove) => {
+    event.preventDefault();
+    const trigger = event.currentTarget;
+    if (menu.matches(':popover-open')) menu.hidePopover();
+    const action = sysmlButton(label, () => {
+      menu.hidePopover();
+      if (trigger.isConnected) remove();
+    });
+    menu.replaceChildren(action);
+    menu.showPopover();
+    const bounds = trigger.getBoundingClientRect();
+    menu.style.left = Math.max(4, Math.min(event.clientX || bounds.left, innerWidth - menu.offsetWidth - 4)) + 'px';
+    menu.style.top = Math.max(4, Math.min(event.clientY || bounds.bottom, innerHeight - menu.offsetHeight - 4)) + 'px';
+    action.focus({ preventScroll: true });
+  };
 }

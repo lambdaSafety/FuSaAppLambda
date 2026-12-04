@@ -1,4 +1,4 @@
-function createMarkovEditor(userId, projectData) {
+function createMarkovEditor(userId, projectData, options) {
   const { categories, transitionKinds } = MarkovModel;
   const el = sysmlElement;
   const button = sysmlButton;
@@ -9,7 +9,7 @@ function createMarkovEditor(userId, projectData) {
   const results = el('div', 'markov-results');
   element.append(status, body, results);
   let models = structuredClone(projectData.read('markov') ?? []);
-  let modelId = models[0]?.id;
+  let modelId = models.find(item => item.id === options?.modelId)?.id ?? models[0]?.id;
   let selected = null;
   let linkSource = null;
   let linking = false;
@@ -41,7 +41,13 @@ function createMarkovEditor(userId, projectData) {
       if (update(draft => MarkovModel.addTransition(draft, source, target, 'failure', { rate: 0.0005 }),
         id => { selected = { kind: 'edge', id }; linking = false; linkSource = null; })) setStatus('전이 속성에서 구체적인 전이율을 지정하세요.');
     },
-    onLinkCancelled() { linking = false; linkSource = null; draw(); },
+    onLinkCancelled() {
+      linking = false;
+      linkSource = null;
+      updateLinkTool();
+      setStatus('');
+      paint();
+    },
     onCanvasMenu(event, id, point, edgeId) {
       selected = edgeId ? { kind: 'edge', id: edgeId } : id ? { kind: 'node', id } : null;
       draw();
@@ -50,6 +56,24 @@ function createMarkovEditor(userId, projectData) {
     onResize(id, size) { update(draft => Object.assign(draft.states.find(state => state.id === id), size)); }
   });
   canvas.element.classList.add('markov-canvas');
+  element.addEventListener('keydown', event => {
+    if (!model() || event.defaultPrevented || event.isComposing || event.key !== 'Escape' ||
+        event.target.closest('input, textarea, select, [contenteditable]')) return;
+    if (canvas.cancel()) event.preventDefault();
+  });
+
+  const linkButton = button('전이 연결', () => {
+    linking = !linking;
+    linkSource = null;
+    updateLinkTool();
+    setStatus(linking ? '출발 상태와 도착 상태를 차례대로 선택하세요.' : '');
+    paint();
+  });
+
+  function updateLinkTool() {
+    linkButton.textContent = linking ? '전이 연결 취소' : '전이 연결';
+    linkButton.setAttribute('aria-pressed', String(linking));
+  }
 
   function model() { return models.find(item => item.id === modelId); }
   function setStatus(text) {
@@ -384,13 +408,9 @@ function createMarkovEditor(userId, projectData) {
       current.repairFrom ?? '', id => update(draft => { draft.repairFrom = id || null; })));
     body.append(settings, componentPanel(current));
     const graphTools = el('div', 'sysml-actions');
+    updateLinkTool();
     graphTools.append(button('상태 추가', () => update(draft => MarkovModel.addState(draft, '새 상태'),
-      id => { selected = { kind: 'node', id }; })), button(linking ? '전이 연결 취소' : '전이 연결', () => {
-      linking = !linking;
-      linkSource = null;
-      setStatus(linking ? '출발 상태와 도착 상태를 차례대로 선택하세요.' : '');
-      draw();
-    }), button('분석 실행', () => {
+      id => { selected = { kind: 'node', id }; })), linkButton, button('분석 실행', () => {
       try {
         const analysisModel = { ...model(), horizon: SysmlModel.missionTime({missionTime: projectData.read('missionTime')}) };
         result = MarkovAnalysis.analyze(analysisModel);
@@ -399,12 +419,18 @@ function createMarkovEditor(userId, projectData) {
       }
       catch (error) { result = null; results.replaceChildren(); setStatus(error.message); }
     }, { className: 'sysml-primary' }));
+    graphTools.append(canvas.zoomControls);
     const grid = el('div', 'markov-grid');
     grid.append(canvas.element, inspector(current));
     body.append(graphTools, grid);
     paint();
     renderResults(current);
   }
+  element.restoreProjectHistory = () => {
+    models = structuredClone(projectData.read('markov') ?? []);
+    setStatus('');
+    switchModel(models.some(model => model.id === modelId) ? modelId : models[0]?.id);
+  };
   draw();
   return element;
 }

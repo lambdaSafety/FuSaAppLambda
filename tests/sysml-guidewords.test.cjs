@@ -2,6 +2,22 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const sysml = require('../docs/sysml-model.js');
 
+test('named guideword sheets share a SysML source with independent port settings', () => {
+  const project = sysml.createProject();
+  const model = sysml.addModel(project, 'System');
+  const element = sysml.addNode(model, 'element');
+  const port = sysml.addNode(model, 'port', element.id);
+  const first = sysml.createGuidewordWorksheet(project, model.id, 'Hardware');
+  const second = sysml.createGuidewordWorksheet(project, model.id, 'Interfaces');
+  sysml.setGuidewordPortExclusion(project, second, false);
+  const failure = sysml.addGuidewordFailure(project, first, element.id, { guideword: 'No / Not', name: 'Stopped' });
+  const restored = sysml.normalizeProject(JSON.parse(JSON.stringify(project)));
+  assert.notEqual(first, second);
+  assert.deepEqual(sysml.guidewordRows(restored, first).map(row => row.id), [element.id]);
+  assert.deepEqual(sysml.guidewordRows(restored, second).map(row => row.id), [element.id, port.id]);
+  assert.equal(sysml.guidewordRows(restored, second)[0].failures[0].id, failure);
+});
+
 test('guideword worksheets reflect SysML nodes and persist port exclusion per model', () => {
   const project = sysml.createProject();
   const model = sysml.addModel(project, 'System');

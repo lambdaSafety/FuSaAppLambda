@@ -7,14 +7,19 @@ function workspaceIcon(key) {
     checklist: 'M8 4H5v17h15V4h-3 M9 2h7v4H9z M8 12l2 2 5-5 M8 17h8',
     '▦': 'M9 2h6v5H9z M12 7v5 M5 16v-4h14v4 M2 16h6v5H2z M16 16h6v5h-6z',
     '△': 'M12 3l9 17H3z M12 9v5 M12 17v.1',
-    '◇': 'M12 2l8 3v6q0 7-8 11-8-4-8-11V5z M8 12l3 3 5-6',
+    'safety-guidewords': 'M8 8h8 M8 11h8 M8 14h4',
+    'safety-worksheet': 'M8 8h8v8H8z M8 12h8 M12 8v8',
+    'safety-logic': 'M10 7h4v3h-4z M12 10v3 M8 16v-3h8v3',
+    'safety-dependent': 'M8 9h4v4H8z M12 11h2v2 M12 13h4v4h-4z',
+    'safety-markov': 'M8 10a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M12 11l2 2 M13 15a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
     'Σ': 'M3 3v17h18 M7 15v-4 M12 15V6 M17 15V9',
     '∼': 'M2 17l5-7 5 4 9-10 M16 4h5v5',
     requirements: 'M5 2h10l4 4v16H5z M14 2v5h5 M8 12h8 M8 16h6',
     dfa: 'M4 5h5v5H4z M15 15h5v5h-5z M9 7h8v8 M6 10v8h9',
     settings: 'M3 6h6m4 0h8 M9 3h4v6H9z M3 17h11m4 0h3 M14 14h4v6h-4z'
   };
-  span.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="' + paths[key] + '"/></svg>';
+  const shield = key.startsWith('safety-') ? 'M12 2l8 3v6q0 7-8 11-8-4-8-11V5z ' : '';
+  span.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="' + shield + paths[key] + '"/></svg>';
   return span;
 }
 

@@ -70,9 +70,22 @@
   isolation: isolate;
 }
 
-.sysml-canvas:focus-visible {
+.sysml-canvas:focus-visible,
+.fta-viewport:focus-visible {
   outline: 2px solid #097c6f;
   outline-offset: -2px;
+}
+
+.diagram-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  white-space: nowrap;
+}
+
+.diagram-zoom button {
+  min-inline-size: 2rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .sysml-canvas-surface {

@@ -60,8 +60,8 @@ function createGuidewordAnalysis(_user, projectData) {
   }
 
   function chooseModel() {
+    if (!page.canRestoreProjectHistory()) return;
     const { models, sheets } = worksheets.read();
-    const existing = new Set(sheets.map(sheet => sheet.modelId));
     if (!models.length) {
       status.textContent = '시스템 모델에서 SysML 모델을 먼저 만드세요.';
       return;
@@ -70,10 +70,12 @@ function createGuidewordAnalysis(_user, projectData) {
     select.required = true;
     select.add(new Option('모델 선택', ''));
     for (const model of models) {
-      select.add(new Option(modelLabel(model) + (existing.has(model.id) ? ' (워크시트 있음)' : ''), model.id));
+      select.add(new Option(modelLabel(model), model.id));
     }
-    openForm('가이드워드 워크시트 추가', [field('SysML 모델', select)], '열기', () => {
-      const id = worksheets.create(select.value);
+    const name = element('input');
+    Object.assign(name, { required: true, maxLength: limits.maxNameLength, value: '가이드워드 ' + (sheets.length + 1) });
+    openForm('가이드워드 워크시트 추가', [field('워크시트 이름', name), field('SysML 모델', select)], '추가', () => {
+      const id = worksheets.create(select.value, name.value.trim());
       if (!id) return '선택한 모델의 워크시트를 열 수 없습니다.';
       selectedId = id;
       status.textContent = '';
@@ -97,6 +99,7 @@ function createGuidewordAnalysis(_user, projectData) {
     const form = element('form', '', 'guideword-cell-form');
     const name = element('input');
     Object.assign(name, { required: true, maxLength: limits.maxNameLength, placeholder: '고장 입력' });
+    name.dataset.worksheetClearable = '';
     name.setAttribute('aria-label', row.name + ' · ' + column + ' · 고장 이름');
     name.oninput = () => name.setCustomValidity('');
     const submit = element('button', '+');
@@ -127,34 +130,44 @@ function createGuidewordAnalysis(_user, projectData) {
   function render() {
     const { models, sheets } = worksheets.read();
     const modelMap = new Map(models.map(model => [model.id, model]));
-    const sheetMap = new Map(sheets.map(sheet => [sheet.modelId, sheet]));
-    if (!sheetMap.has(selectedId)) selectedId = sheets[0]?.modelId ?? '';
+    const sheetMap = new Map(sheets.map(sheet => [sheet.id ?? sheet.modelId, sheet]));
+    if (!sheetMap.has(selectedId)) selectedId = sheetMap.keys().next().value ?? '';
     const sheet = sheetMap.get(selectedId);
-    toolbar.replaceChildren(button('+ 가이드워드', chooseModel));
+    toolbar.replaceChildren(button('+ 가이드워드 추가', chooseModel));
     worksheet.replaceChildren();
     if (!sheet) {
-      worksheet.append(element('p', '+ 가이드워드를 눌러 분석할 SysML 모델을 선택하세요.'));
+      worksheet.append(element('p', '+ 가이드워드 추가를 눌러 분석할 SysML 모델을 선택하세요.'));
       return;
     }
     const modelPicker = element('select');
     modelPicker.setAttribute('aria-label', '가이드워드 워크시트');
-    for (const { modelId } of sheets) modelPicker.add(new Option(modelLabel(modelMap.get(modelId)), modelId));
+    for (const [id, entry] of sheetMap) {
+      const label = modelLabel(modelMap.get(entry.modelId));
+      modelPicker.add(new Option(entry.name ? entry.name + ' · ' + label : label, id));
+    }
     modelPicker.value = selectedId;
-    modelPicker.onchange = () => { selectedId = modelPicker.value; status.textContent = ''; render(); };
-    toolbar.append(modelPicker);
+    modelPicker.onchange = () => {
+      if (!page.canRestoreProjectHistory()) { modelPicker.value = selectedId; return; }
+      selectedId = modelPicker.value; status.textContent = ''; render();
+    };
+    toolbar.append(modelPicker, button('워크시트 삭제', () => {
+      if (page.canRestoreProjectHistory() && window.confirm('워크시트를 삭제할까요? 등록된 고장은 SysML에 남습니다.') &&
+          worksheets.remove(selectedId)) render();
+    }));
 
     const exclude = element('input');
     exclude.type = 'checkbox';
     exclude.checked = sheet.excludePorts;
     exclude.onchange = () => {
-      if (worksheets.setExcludePorts(sheet.modelId, exclude.checked)) status.textContent = '';
+      if (!page.canRestoreProjectHistory()) { exclude.checked = sheet.excludePorts; return; }
+      if (worksheets.setExcludePorts(selectedId, exclude.checked)) status.textContent = '';
       else status.textContent = '포트 제외 옵션을 저장하지 못했습니다.';
       render();
     };
     const exclusionLabel = element('label');
     exclusionLabel.append(exclude, ' 포트 제외');
     const bar = element('div', '', 'collection-actions');
-    bar.append(element('h2', modelMap.get(selectedId).name), exclusionLabel);
+    bar.append(element('h2', sheet.name ?? modelMap.get(sheet.modelId).name), exclusionLabel);
     worksheet.append(bar);
 
     const rows = worksheets.rows(selectedId);
@@ -188,9 +201,11 @@ function createGuidewordAnalysis(_user, projectData) {
       }
     }
     scroll.append(table);
+    enableWorksheetCellNavigation(table);
     resizeWorksheetColumns(table, 'weblambda.guideword.widths.' + _user,
       [176, ...Object.values(guidewordColumns).map(() => 154)], 1);
-    worksheet.append(scroll);
+    const help = element('p', worksheetNavigationHelp + ' · Enter 또는 +로 고장 추가 · Delete/Backspace로 미등록 입력 비우기', 'collection-grid-help');
+    worksheet.append(help, scroll);
     if (otherFailures.children.length) {
       const details = element('details');
       details.append(element('summary', '편차 열에 배정되지 않은 기존 고장'), otherFailures);
@@ -198,6 +213,16 @@ function createGuidewordAnalysis(_user, projectData) {
     }
   }
 
+  page.canRestoreProjectHistory = () => {
+    if (![...worksheet.querySelectorAll('.guideword-cell-form input')].some(input => input.value)) return true;
+    status.textContent = '작업 기록을 변경하려면 입력 중인 고장을 먼저 추가하거나 비우세요.';
+    return false;
+  };
+  page.restoreProjectHistory = () => {
+    render();
+    status.textContent = '프로젝트 작업 기록에서 워크시트를 복원했습니다.';
+  };
+  page.canLeave = page.canRestoreProjectHistory;
   render();
   return page;
 }

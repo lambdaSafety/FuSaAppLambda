@@ -225,6 +225,20 @@ function createSysmlProjectStore(client, userId) {
     return saved;
   }
 
+  async function removeProject({ id, revision }) {
+    if (revision > 0) {
+      const result = await client.from('projects').delete()
+        .eq('owner_id', userId).eq('id', id).eq('revision', revision).select('id').maybeSingle();
+      if (result.error?.code === '42501') throw new Error('서버에서 프로젝트 삭제 권한을 확인할 수 없습니다. 프로젝트 삭제 마이그레이션을 확인하세요.');
+      const deleted = check(result);
+      if (!deleted) throw new Error('프로젝트가 변경되었거나 이미 삭제되었습니다. 목록을 새로 불러온 뒤 확인하세요.');
+    }
+    for (const { key } of drafts(id)) removeLocal(key);
+    workingCopies.delete(id);
+    backups.delete(id);
+    if (readLocal(lastProjectKey) === id) removeLocal(lastProjectKey);
+  }
+
   async function importFile(file) {
     let data;
     try {
@@ -240,7 +254,6 @@ function createSysmlProjectStore(client, userId) {
 
   function legacyWorkspaceData() {
     const raw = {
-      fmea: readLocal('weblambda.fmea.v1.' + userId),
       mission: readLocal('weblambda.mission.v1.' + userId)
     };
     try {
@@ -269,6 +282,6 @@ function createSysmlProjectStore(client, userId) {
 
   return {
     create: (title) => SysmlModel.createProject(title), open, restore, save, list, listDrafts, legacyWorkspaceData,
-    importFile, exportFile, setLastProject, writeDraft, getDraft, clearDraft
+    importFile, exportFile, setLastProject, writeDraft, getDraft, clearDraft, removeProject
   };
 }

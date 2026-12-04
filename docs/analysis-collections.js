@@ -28,7 +28,11 @@ function createAnalysisCollections(userId, projectData, category, onChange) {
   const fields = {
     failure: 'Failure mode', prevention: 'Prevention measure', detection: 'Detection measure'
   };
-  const fmeaRows = () => projectData.read('fmea') ?? [];
+  const fmeaRows = () => [
+    ...(projectData.read('fmea') ?? []),
+    ...(projectData.read('analysisModels') ?? []).filter(record => record.kind === 'fmea')
+      .flatMap(record => (record.rows ?? []).map(row => ({ ...row, modelName: record.name })))
+  ];
   const cellText = (row, key) => typeof row[key] === 'string' ? row[key].trim() : '';
 
   if (category.types.some(type => type === 'Failure mode' || type === 'Malfunction')) {
@@ -38,12 +42,24 @@ function createAnalysisCollections(userId, projectData, category, onChange) {
     actions.append(button('FMEA 항목 가져오기', importFmea));
   }
   actions.append(button('+ Collection 추가', addCollection));
-  const help = element('p', '방향키로 셀 이동 · Enter 또는 더블클릭으로 편집 · 열 제목 경계를 드래그해 너비 조절', 'collection-grid-help');
+  const help = element('p', worksheetNavigationHelp + ' · Shift+Enter로 줄바꿈 · Delete/Backspace로 설명·출처·등급 비우기 · 열 제목 경계를 드래그해 너비 조절', 'collection-grid-help');
   page.append(actions, help, status, content);
   page.addCollection = addCollection;
   page.focusCollection = id => {
     const section = content.querySelector('[data-collection-id="' + CSS.escape(id) + '"]');
     section?.querySelector('h2')?.focus();
+  };
+  page.canRestoreProjectHistory = () => {
+    if (!drafts.size && !pendingRows.size) return true;
+    status.textContent = '작업 기록을 변경하려면 편집 중인 행을 먼저 저장하거나 취소하세요.';
+    return false;
+  };
+  page.restoreProjectHistory = () => {
+    const focused = document.activeElement.closest('[data-collection-id]');
+    render();
+    onChange?.();
+    if (focused) page.focusCollection(focused.dataset.collectionId);
+    status.textContent = '프로젝트 작업 기록에서 컬렉션을 복원했습니다.';
   };
 
   function save(data, message, onSaved) {
@@ -60,15 +76,11 @@ function createAnalysisCollections(userId, projectData, category, onChange) {
 
   function importSysml() {
     const data = read();
-    let count = 0;
-    for (const entry of projectData.failureItems()) {
-      if (!category.types.includes(entry.type)) continue;
-      if (data.events.some(item => item.type === entry.type && item.source === entry.source)) continue;
-      data.events.push({ id: newId(), ...entry });
-      count++;
-    }
-    if (count) save(data, 'SysML 고장 ' + count + '개를 가져왔습니다.');
-    else status.textContent = '가져올 새 SysML 고장이 없습니다.';
+    const entries = projectData.failureItems().filter(entry => category.types.includes(entry.type));
+    const { added, linked, ambiguous } = SysmlModel.importCollectionFailures(data, entries);
+    const warning = ambiguous ? ` 기존 원본을 하나로 식별할 수 없는 항목 ${ambiguous}개를 건너뛰었습니다.` : '';
+    if (added || linked) save(data, `SysML 고장 ${added}개를 추가하고 기존 항목 ${linked}개의 원본을 연결했습니다.` + warning);
+    else status.textContent = '가져올 새 SysML 고장이 없습니다.' + warning;
   }
 
   function importFmea() {
@@ -88,7 +100,7 @@ function createAnalysisCollections(userId, projectData, category, onChange) {
       return entry;
     }
     for (const row of fmeaRows()) {
-      const context = [sourceLabel, ...['structure', 'element', 'function'].map(key => cellText(row, key))]
+      const context = [sourceLabel, row.modelName, ...['structure', 'element', 'function'].map(key => cellText(row, key))]
         .filter(Boolean).join(' / ').slice(0, limits.maxTextLength);
       const event = findOrAdd('events', row, 'failure', context);
       for (const field of category.scope === 'measures' ? ['prevention', 'detection'] : []) {
@@ -125,6 +137,17 @@ function createAnalysisCollections(userId, projectData, category, onChange) {
         pendingRows.set(item.id, item);
         empty?.remove();
         renderRow(body, data, group, item).focus();
+      }));
+      if (categoryKey) bar.append(button('컬렉션 삭제', () => {
+        if (!page.canRestoreProjectHistory()) return;
+        if (!window.confirm('‘' + collection.name + '’ 컬렉션을 삭제할까요? 항목은 기본 컬렉션으로 이동합니다.')) return;
+        const latest = read();
+        const key = isMeasure ? 'measureCollections' : 'eventCollections';
+        latest[key] = latest[key].filter(entry => entry.id !== categoryKey);
+        for (const item of latest[group]) {
+          if (item.collectionId === categoryKey) delete item.collectionId;
+        }
+        if (save(latest, '컬렉션을 삭제하고 항목을 기본 컬렉션으로 이동했습니다.')) page.focusCollection('');
       }));
       section.append(bar);
       const scroller = element('div', '', 'collection-scroll collection-grid-scroll');
@@ -237,12 +260,16 @@ function createAnalysisCollections(userId, projectData, category, onChange) {
     Object.assign(name, { required: true, maxLength: limits.maxNameLength });
     const description = field('description', '설명', element('textarea'));
     Object.assign(description, { rows: 2, maxLength: limits.maxTextLength });
-    field('source', '출처', element('input')).maxLength = limits.maxTextLength;
+    description.dataset.worksheetClearable = '';
+    const source = field('source', '출처', element('input'));
+    source.maxLength = limits.maxTextLength;
+    source.dataset.worksheetClearable = '';
     for (const [key, label] of isMeasure
       ? [['detection', 'Detection']] : [['severity', 'Severity'], ['occurrence', 'Occurrence']]) {
       const rating = element('select');
       rating.add(new Option('미지정', ''));
       for (let value = 1; value <= 10; value++) rating.add(new Option(value, value));
+      rating.dataset.worksheetClearable = '';
       field(key, label, rating);
     }
 

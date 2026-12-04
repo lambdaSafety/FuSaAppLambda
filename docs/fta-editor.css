@@ -10,8 +10,7 @@
 .fta-lines { position:absolute; inset:0; width:100%; height:100%; overflow:visible; pointer-events:none; fill:none; stroke:#526e80; stroke-width:2; }
 .fta-caption { position:absolute; max-width:95px; overflow-wrap:anywhere; pointer-events:none; font-size:.8rem; }
 .fta-palette button { display:flex; align-items:center; gap:8px; text-align:left; }
-.fta-palette svg { width:48px; height:48px; flex:none; fill:white; stroke:currentColor; stroke-width:2; }
-.fta-palette svg { width:32px; height:32px; }
+.fta-palette svg { width:32px; height:32px; flex:none; fill:white; stroke:currentColor; stroke-width:2; }
 .fta-layout svg text { fill:currentColor; stroke:none; font: bold 17px sans-serif; text-anchor:middle; }
 .fta-role { display:grid; gap:5px; margin-top:12px; }
 
@@ -19,7 +18,16 @@
 .fta-toolbar h2 { margin-right:auto; }
 .fta-toolbar span { font-variant-numeric:tabular-nums; }
 .fta-layout .fta-inner-label { font:5px sans-serif; fill:#152935; paint-order:stroke; stroke:white; stroke-width:.55px; pointer-events:none; }
-.fta-node text:not(.fta-inner-label) { transform:translateY(-12px); font-size:9px; }
+.fta-layout svg .fta-symbol-mark { font-size:10px; }
+.fta-tools-panel > small:empty, .fta-inspector:empty { display:none; }
+.fta-tool-group { min-width:0; border-top:1px solid #d4e0e5; padding-top:.35rem; }
+.fta-tool-group summary { cursor:pointer; font-weight:650; }
+.fta-tool-list { display:grid; gap:.25rem; margin-top:.35rem; }
+.fta-tool-list button { min-width:0; line-height:1.15; overflow-wrap:anywhere; }
+.fta-input-list { display:grid; gap:.35rem; margin:0; padding-inline-start:1.2rem; }
+.fta-input-list li { min-width:0; overflow-wrap:anywhere; }
+.fta-input-list button { display:inline-flex; margin-inline-start:.35rem; padding:.15rem .35rem; font-size:.8em; }
+.fta-inspector-result { overflow-wrap:anywhere; }
 .fta-inline-name { position:absolute; width:96px; box-sizing:border-box; text-align:center; }
 .fta-role label { display:grid; gap:3px; }
 .fta-role input, .fta-role select { min-width:0; width:100%; }

@@ -160,7 +160,7 @@
 
 .workspace-main {
   overflow: auto;
-  padding: clamp(1rem, 4vw, 3rem);
+  padding: clamp(.625rem, 1.6vw, 1.5rem);
 }
 
 .workspace-toolbar {
@@ -168,7 +168,6 @@
   align-items: center;
   justify-content: space-between;
   gap: .75rem;
-  max-width: 66rem;
   margin: 0 auto .875rem;
 }
 
@@ -185,15 +184,13 @@
 }
 
 #workspace-error {
-  max-width: 66rem;
   margin: 0 auto .875rem;
   color: #a12628;
 }
 
 .module-panel {
-  max-width: 66rem;
   margin: auto;
-  padding: clamp(1rem, 4vw, 2.5rem);
+  padding: clamp(.75rem, 1.4vw, 1.25rem);
   border: 1px solid var(--line);
   border-radius: .75rem;
   background: #fff;
@@ -207,7 +204,6 @@
 }
 
 .module-description {
-  max-width: 42rem;
   margin: .75rem 0 1.5rem;
   color: var(--muted);
   line-height: 1.65;
@@ -308,6 +304,18 @@
 }
 
 .fmea-panel { container-type: inline-size; }
+
+.failure-assessment .fmea-scroll { margin-block: 0.75rem; }
+.failure-assessment .fmea-scroll td:last-child button { margin: .25rem; }
+.assessment-summary { margin-block: 1rem; }
+.assessment-summary ul { margin-block: .5rem; }
+.assessment-matrix { border-collapse: collapse; }
+.assessment-matrix :is(th, td) {
+  border: 1px solid #bdcad5;
+  padding: .3rem .7rem;
+  text-align: center;
+}
+.assessment-matrix th { background: #edf3f8; }
 
 .fmea-scroll {
   max-width: 100%;
@@ -435,7 +443,6 @@
 .mc-charts figcaption { font-size: .85rem; }
 .mc-lab [role=alert] { color: #a12628; }
 
-.dist-lab { max-width: 58rem; }
 .dist-lab form, .dist-fields { display:flex; align-items:end; flex-wrap:wrap; gap:.8rem; }
 .dist-lab label { display:grid; gap:.3rem; font-weight:600; }
 .dist-lab input,.dist-lab select,.dist-lab button { font:inherit; padding:.45rem .65rem; border:1px solid #829a9e; border-radius:.4rem; }
@@ -450,7 +457,6 @@
 .dist-pair figure { min-width:0; margin:0; }
 .dist-pair svg text { font-size:12px; }
 @media(max-width:620px){ .dist-pair { grid-template-columns:1fr; } }
-.risk-assessment { max-width:68rem; }
 .risk-inputs { display:flex; flex-wrap:wrap; gap:.8rem; }
 .risk-inputs label { display:grid; gap:.35rem; font-weight:600; }
 .risk-inputs select { max-width:100%; font:inherit; padding:.45rem; }
@@ -517,8 +523,8 @@
 .collection-grid-scroll th { padding: .35rem .7rem .35rem .4rem; background: #edf3f8; }
 .collection-grid-scroll td { padding: 0; cursor: cell; }
 .collection-grid-scroll td[colspan] { padding: .45rem; }
-.collection-grid-scroll .worksheet-cell-selected { background: #dbeafe; }
-.collection-grid-scroll td:focus-within { outline: 2px solid #4478ae; outline-offset: -2px; }
+:is(.collection-grid-scroll, .guideword-matrix) .worksheet-cell-selected { background: #dbeafe; }
+:is(.collection-grid-scroll, .guideword-matrix) td:focus-within { outline: 2px solid #4478ae; outline-offset: -2px; }
 .collection-grid-scroll .collection-actions { padding: .3rem; gap: .25rem; }
 .collection-edit-row :is(input:not([type="checkbox"]), textarea, select) {
   display: block;
@@ -567,6 +573,7 @@
 }
 .guideword-matrix thead th { padding-inline-end: .7rem; }
 .guideword-matrix td, .guideword-matrix th { border-right: 1px solid #d7e1e5; }
+.guideword-matrix td { cursor: cell; }
 .guideword-matrix .guideword-failures:empty { display: none; }
 .guideword-cell-form { display: flex; gap: .25rem; margin-top: .35rem; }
 .guideword-cell-form input {
@@ -577,3 +584,73 @@
   border-radius: .25rem;
 }
 .guideword-cell-form button { flex: none; }
+
+.workspace-toolbar-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}
+
+.workspace-help-dialog {
+  width: min(56rem, calc(100% - 2rem));
+  max-height: calc(100% - 2rem);
+  padding: 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  color: var(--ink);
+}
+
+.workspace-help-dialog::backdrop { background: #15253280; }
+.workspace-help-dialog h2 { margin-top: 0; }
+.workspace-help-markdown { line-height: 1.65; }
+.workspace-help-markdown h2 {
+  margin: 1.25rem 0 .5rem;
+  padding-bottom: .3rem;
+  border-bottom: 1px solid var(--line);
+  font-size: 1.2rem;
+}
+.workspace-help-markdown p { margin: .5rem 0; }
+.help-full { margin-top: 1rem; }
+
+.rbd-block-form[hidden] { display: none; }
+.rbd-editor button[aria-pressed="true"] { background: var(--selected); }
+.rbd-editor button[draggable="true"]:enabled { cursor: grab; }
+.rbd-board { min-width: max-content; }
+.rbd-editor .fta-viewport { resize: vertical; }
+.rbd-diagram { position: relative; }
+.rbd-diagram svg { position: absolute; inset: 0; pointer-events: none; }
+.rbd-diagram polyline { fill: none; stroke: #3b6070; stroke-width: 2; }
+.rbd-diagram :is(button, span) { position: absolute; transform: translate(-50%, -50%); }
+.rbd-diagram button { margin: 0; cursor: pointer; }
+.rbd-terminal {
+  z-index: 1;
+  width: 2rem;
+  line-height: 2rem;
+  text-align: center;
+  border-radius: 50%;
+  background: #24465a;
+  color: white;
+}
+.rbd-block { width: 150px; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.rbd-connector { min-width: 2.25rem; padding-block: .2rem; background: white; color: #24465a; }
+.rbd-edit { padding: 0 .3rem; font-size: .72rem; }
+.rbd-editor output { display: block; margin-top: .75rem; font-weight: 650; }
+
+.workspace-menu-group { position: relative; }
+#module-nav .workspace-menu-group summary { padding-inline-end: 3.5rem; }
+#module-nav .workspace-group-help {
+  position: absolute;
+  inset: .3rem .25rem auto auto;
+  width: auto;
+  min-height: 2rem;
+  padding: .2rem .35rem;
+  font-size: .8rem;
+}
+.rbd-diagram .rbd-connector {
+  min-width: 1.5rem;
+  border-color: transparent;
+  background: transparent;
+  text-shadow: 0 0 2px white, 0 0 4px white;
+}
+.rbd-diagram .rbd-connector:is(:hover, :focus-visible) { background: #e2eff6; }

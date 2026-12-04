@@ -3,11 +3,16 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
   const navigation = el('div', 'sysml-navigation');
   const links = el('div', 'sysml-model-links');
   const element = el('div', 'sysml-workspace');
+  const showDeleteMenu = createDiagramDeleteMenu(element);
   const layout = el('section', 'fta-layout');
   const canvas = el('div', 'fta-board');
   const viewport = el('div', 'fta-viewport');
+  viewport.tabIndex = 0;
+  viewport.setAttribute('role', 'region');
+  viewport.setAttribute('aria-label', '고장수목 다이어그램');
   viewport.append(canvas);
-  const palette = el('aside', 'fta-palette');
+  const { controls: zoomControls, get: getZoom, set: setZoom } = bindDiagramZoom(viewport, canvas);
+  const palette = el('aside', 'fta-palette fta-tools-panel');
   const heading = el('h2');
   layout.append(viewport, palette);
   const toolbar = el('div', 'fta-toolbar');
@@ -19,54 +24,106 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
   evaluationStatus.setAttribute('role', 'status');
   const cutSetGrid = el('section', 'fta-cutsets');
   cutSetGrid.hidden = true;
-  const scaleLabel = el('span', '', '100%');
   const remove = sysmlButton('삭제', removeSelected);
   remove.title = '선택한 기호와 연결선 삭제 (Delete)';
-  toolbar.append(heading, modelSettings, missionLabel, arrange, evaluate, remove, scaleLabel);
+  toolbar.append(heading, modelSettings, missionLabel, arrange, evaluate, remove, zoomControls);
   element.append(toolbar, evaluationStatus, layout, cutSetGrid);
-  let zoom = 1;
-  viewport.addEventListener('wheel', event => {
-    if (!event.ctrlKey) return;
-    event.preventDefault();
-    const bounds = viewport.getBoundingClientRect();
-    const x = event.clientX - bounds.left;
-    const y = event.clientY - bounds.top;
-    const worldX = (viewport.scrollLeft + x) / zoom;
-    const worldY = (viewport.scrollTop + y) / zoom;
-    zoom = Math.max(0.25, Math.min(3, zoom * (event.deltaY < 0 ? 1.15 : 1 / 1.15)));
-    canvas.style.zoom = zoom;
-    viewport.scrollLeft = worldX * zoom - x;
-    viewport.scrollTop = worldY * zoom - y;
-    scaleLabel.textContent = Math.round(zoom * 100) + '%';
-  }, { passive: false });
-  const labels = { event: '이벤트', or: 'OR 게이트', and: 'AND 게이트', voting: 'VOTING 게이트', transfer: 'Transfer 게이트' };
+  const labels = {
+    event: '이벤트', conditional: '조건 이벤트', dormant: '휴면 이벤트',
+    undeveloped: '미전개 이벤트', house: 'House 이벤트', zero: 'Zero 이벤트', transfer: 'Transfer',
+    or: 'OR 게이트', and: 'AND 게이트', voting: 'Majority Vote 게이트',
+    xor: 'XOR 게이트', nor: 'NOR 게이트', nand: 'NAND 게이트', not: 'NOT 게이트',
+    inhibit: 'Inhibit 게이트', pand: 'PAND 게이트', seq: 'SEQ 게이트', spare: 'SPARE 게이트'
+  };
+  const roles = { basic: '기본 이벤트', intermediate: '중간 이벤트', top: '최상위 이벤트' };
+  const groups = [
+    ['이벤트', [
+      ...Object.entries(roles).map(([eventKind, name]) => ({ type: 'event', eventKind, name })),
+      ...['conditional', 'dormant', 'undeveloped', 'house', 'zero'].map(type => ({ type })),
+      { type: 'transfer', transferDirection: 'in', name: 'Transfer IN' },
+      { type: 'transfer', transferDirection: 'out', name: 'Transfer OUT' }
+    ]],
+    ['정적 게이트', ['or', 'and', 'voting', 'xor', 'nor', 'nand', 'not', 'inhibit'].map(type => ({ type }))],
+    ['동적 게이트', ['pand', 'seq', 'spare'].map(type => ({ type }))]
+  ];
+  const variableEvents = new Set(['event', 'conditional', 'dormant', 'undeveloped']);
+  const leafEvents = new Set(['conditional', 'dormant', 'undeveloped', 'house', 'zero']);
+  const gateTypes = new Set(groups.slice(1).flatMap(([, tools]) => tools.map(({ type }) => type)));
+  const inputCounts = {
+    and: '2개 이상', or: '2개 이상', voting: '2개 이상', xor: '2개', nor: '2개 이상',
+    nand: '2개 이상', not: '1개', inhibit: '2개 (조건 이벤트 1개 포함)',
+    pand: '순서 이벤트 2개 이상, 고정·도출 확률 조건 이벤트 선택', seq: '3개 이상', spare: '1개 이상'
+  };
   const mime = 'application/x-fusa-fta';
   let selected;
   let locked;
   let selectedNode;
   let connecting = false;
   let from = null;
+  let cancelDrag;
   let visibleTree;
   let evaluation;
   let visibleCutSets;
-  const roles = { basic: '기본 이벤트', intermediate: '중간 이벤트', top: '최상위 이벤트' };
+  const expandedGroups = new Set(groups.map(([title]) => title));
+  const connect = sysmlButton('커넥터', () => {
+    connecting = !connecting;
+    from = null;
+    updateConnectionTool();
+  });
+  const hint = el('small');
+
+  function updateConnectionTool() {
+    connect.setAttribute('aria-pressed', String(connecting));
+    hint.textContent = connecting ? (from ? '자식 기호를 선택하세요.' : '부모 기호를 선택하세요.') : '';
+  }
+
+  function cancelOperation() {
+    if (cancelDrag) {
+      cancelDrag();
+      return true;
+    }
+    if (!connecting) return false;
+    connecting = false;
+    from = null;
+    updateConnectionTool();
+    return true;
+  }
+
+  function kindLabel(node) {
+    if (node.type === 'event') return roles[node.eventKind ?? node.role] ?? labels.event;
+    if (node.type === 'transfer' && node.transferDirection) return 'Transfer ' + node.transferDirection.toUpperCase();
+    return labels[node.type];
+  }
+
+  function acceptsInputs(node) {
+    return !leafEvents.has(node.type) && node.eventKind !== 'basic' && node.transferDirection !== 'in';
+  }
+
   function evaluationKey(p, tree) {
-    return JSON.stringify([p.id, tree.id, tree.missionTime, tree.connectors,
-      tree.nodes.map(({ id, type, name, threshold, probabilityModel, probability, derivedPercent,
-        exponentialMode, failureRate, repairRate, inspectionInterval }) => [id, type, name, threshold,
-        probabilityModel, probability, derivedPercent, exponentialMode, failureRate, repairRate, inspectionInterval])]);
+    return JSON.stringify([p.id, tree.id, p.diagrams]);
   }
+
+  function frequencyLabel(result) {
+    return Number.isFinite(result.frequency)
+      ? `f(t) ${result.frequency.toExponential(5)} 1/h`
+      : 'f(t) 계산 범위 밖';
+  }
+
   function resultLabel(result) {
-    return `확률 ${result.probability.toExponential(5)} · Frequency f(t) ${result.frequency.toExponential(5)} 1/h`;
+    return `확률 ${result.probability.toExponential(5)} · ${frequencyLabel(result)}`;
   }
+
   function runEvaluation() {
     const p = project();
     const tree = diagram(p);
     if (locked || !tree?.nodes.length) return;
     const key = evaluationKey(p, tree);
     try {
-      const results = evaluateFaultTree(tree);
-      const tops = tree.nodes.filter(node => node.role === 'top');
+      const results = evaluateFaultTree(tree, p.diagrams);
+      const tops = tree.nodes.filter(node => {
+        if (node.type === 'event' && node.eventKind) return node.eventKind === 'top';
+        return node.role === 'top' && (node.type === 'event' || gateTypes.has(node.type) || node.transferDirection === 'in');
+      });
       const cutSets = faultTreeCutSets(tree, tops, results);
       evaluation = { key, results, cutSets, message: tops.length
         ? tops.map(node => `${node.name} · ${resultLabel(results.get(node.id))}`).join('\n')
@@ -84,6 +141,14 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
     if (cutSetGrid.hidden) return;
     cutSetGrid.append(el('h3', '', '최소 Cut Set 분석'));
     for (const group of groups) {
+      if (group.reason) {
+        cutSetGrid.append(el('h4', '', group.name), el('p', '', group.reason));
+        continue;
+      }
+      if (!group.rows?.length) {
+        cutSetGrid.append(el('h4', '', group.name), el('p', '', '최소 Cut Set이 없습니다.'));
+        continue;
+      }
       const table = el('table');
       table.createCaption().textContent = group.name;
       const header = table.createTHead().insertRow();
@@ -105,35 +170,80 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
       cutSetGrid.append(table);
     }
   }
-  function symbol(type, role = 'top', showTails = true) {
+  const andShape = 'M12 51V32a20 20 0 0 1 40 0v19Z';
+  const orShape = 'M12 52V37Q12 20 32 12Q52 20 52 37V52Q32 41 12 52Z';
+  const shapes = {
+    conditional: ['M20 12H44a20 20 0 0 1 0 40H20a20 20 0 0 1 0-40Z'],
+    dormant: ['M32 12L59 32L32 52L5 32Z M32 16L53 32L32 48L11 32Z'],
+    undeveloped: ['M32 12L59 32L32 52L5 32Z'],
+    house: ['M32 12L51 28V52H13V28Z'],
+    zero: ['M4 32L21 12H59V52H21Z', 'M21 52L59 12'],
+    transfer: ['M32 12L56 52H8Z'],
+    or: [orShape],
+    and: [andShape],
+    voting: [orShape],
+    xor: ['M12 47V37Q12 20 32 12Q52 20 52 37V47Q32 36 12 47Z', 'M12 53Q32 42 52 53'],
+    nor: ['M12 53V41Q12 25 32 21Q52 25 52 41V53Q32 42 12 53Z', 'M32 12a4.5 4.5 0 1 1 0 9a4.5 4.5 0 1 1 0-9Z'],
+    nand: ['M12 51V41a20 20 0 0 1 40 0v10Z', 'M32 12a4.5 4.5 0 1 1 0 9a4.5 4.5 0 1 1 0-9Z'],
+    not: ['M13 12H51L13 52H51Z'],
+    inhibit: ['M32 12L53 23V41L32 52L11 41V23Z'],
+    pand: [andShape, 'M12 44H52'],
+    seq: ['M4 32L24 12H59V52H24Z'],
+    spare: ['M32 12H8V52H56V12Z', 'M34 52V35H56']
+  };
+
+  function symbol(node, showTails = true) {
+    const { type } = node;
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('viewBox', '0 0 64 64');
     svg.setAttribute('aria-hidden', 'true');
-    function path(d) {
+    function path(d, strokeOnly = false) {
       const shape = document.createElementNS(svg.namespaceURI, 'path');
       shape.setAttribute('d', d);
+      if (strokeOnly) shape.setAttribute('fill', 'none');
       svg.append(shape);
     }
-    if (showTails) path('M32 2V12');
-    if (type === 'event') {
-      path(role === 'basic' ? 'M32 12a20 20 0 1 1 0 40a20 20 0 1 1 0 -40Z' : 'M4 12h56v38H4Z');
-    } else if (type === 'transfer') {
-      path('M32 12L56 52H8Z');
-    } else {
-      if (showTails) path('M23 45v16M41 45v16');
-      path(type === 'and' ? 'M12 51V32a20 20 0 0 1 40 0v19Z' : 'M12 52V37Q12 20 32 12Q52 20 52 37V52Q32 41 12 52Z');
-      if (type === 'voting') {
-        const mark = document.createElementNS(svg.namespaceURI, 'text');
-        mark.setAttribute('x', '32');
-        mark.setAttribute('y', '39');
-        mark.textContent = 'm';
-        svg.append(mark);
+    if (showTails) {
+      path('M32 2V12', true);
+      if (acceptsInputs(node)) {
+        const y = inputAnchor(node, 23);
+        path(type === 'not' || !gateTypes.has(type) ? `M32 ${inputAnchor(node)}V61` : `M23 ${y}V61M41 ${y}V61`, true);
       }
+    }
+    const geometry = type === 'event'
+      ? [(node.eventKind ?? node.role) === 'basic' ? 'M32 12a20 20 0 1 1 0 40a20 20 0 1 1 0 -40Z' : 'M4 12h56v38H4Z']
+      : shapes[type];
+    geometry.forEach((d, index) => path(d, index > 0 && !['nor', 'nand'].includes(type)));
+    const marker = { voting: 'm', transfer: node.transferDirection?.toUpperCase() }[type];
+    if (marker) {
+      const mark = document.createElementNS(svg.namespaceURI, 'text');
+      mark.classList.add('fta-symbol-mark');
+      mark.setAttribute('x', '32');
+      mark.setAttribute('y', type === 'transfer' ? '39' : '30');
+      mark.textContent = marker;
+      svg.append(mark);
     }
     return svg;
   }
+
+  function inputAnchor(node, pin = 32) {
+    if (node.type === 'event') return 50;
+    if (['or', 'voting', 'nor'].includes(node.type)) return pin === 32 ? 46.5 : 48;
+    if (node.type === 'xor') return pin === 32 ? 47.5 : 49;
+    if (node.type === 'inhibit') return 52 - (Math.abs(pin - 32) * 11 / 21);
+    return ['and', 'nand', 'pand'].includes(node.type) ? 51 : 52;
+  }
+
+  function inputNodes(tree, node) {
+    return tree.connectors.filter(edge => edge.targetId === node.id)
+      .map(edge => tree.nodes.find(child => child.id === edge.sourceId));
+  }
+
   function removeSelected() {
-    const id = selectedNode;
+    return removeNode(selectedNode);
+  }
+
+  function removeNode(id) {
     if (locked || !diagram(project())?.nodes.some(node => node.id === id)) return false;
     edit(p => {
       const tree = diagram(p);
@@ -143,8 +253,10 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
     return true;
   }
   element.addEventListener('keydown', event => {
-    if (event.key !== 'Delete' || event.target.closest('input, textarea, select, [contenteditable]')) return;
-    if (removeSelected()) event.preventDefault();
+    if (event.defaultPrevented || event.isComposing ||
+        event.target.closest('input, textarea, select, [contenteditable]')) return;
+    if (event.key === 'Escape' && cancelOperation()) event.preventDefault();
+    if (event.key === 'Delete' && removeSelected()) event.preventDefault();
   });
   function diagram(p) {
     return p?.diagrams.find(item => item.id === selected) ?? p?.diagrams[0];
@@ -169,6 +281,8 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
         const original = model?.nodes.find(node => node.id === data.source.nodeId);
         if (!original || !['element', 'failure'].includes(original.type)) return;
         const tree = diagram(p) ?? appendDiagram(p, 'FTA 1');
+        const parent = tree.nodes.find(node => node.id === parentId);
+        if (parent && !acceptsInputs(parent)) throw new Error('선택한 기호에는 하위 입력을 연결할 수 없습니다.');
         return SysmlModel.addFaultTreeSource(tree, model, original, x, y, parentId);
       }
       const tree = diagram(p) ?? appendDiagram(p, 'FTA 1');
@@ -179,6 +293,7 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
       }
       if (!Object.hasOwn(labels, data.type)) return;
       const parent = tree.nodes.find(n => n.id === parentId);
+      if (parent && !acceptsInputs(parent)) throw new Error('선택한 기호에는 하위 입력을 연결할 수 없습니다.');
       if (parent && dropOnParent) {
         x = parent.x;
         y = parent.y + 154;
@@ -186,7 +301,10 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
       }
       const id = SysmlModel.newId();
       if (parent) tree.connectors.push({ sourceId: id, targetId: parent.id });
-      tree.nodes.push({ id, type: data.type, name: labels[data.type], x, y });
+      const { type, eventKind, transferDirection } = data;
+      const node = { id, type, eventKind, transferDirection, x, y };
+      node.name = kindLabel(node);
+      tree.nodes.push(node);
     });
   }
   function draggable(button, data) {
@@ -212,16 +330,19 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
     } catch { return; }
     const rect = canvas.getBoundingClientRect();
     const targetId = event.target.closest?.('.fta-node')?.dataset.nodeId;
-    const parentId = targetId ?? (data.source ? null : selectedNode);
-    place(data, Math.max(0, (event.clientX - rect.left) / zoom - data.dx), Math.max(0, (event.clientY - rect.top) / zoom - data.dy), parentId, Boolean(targetId));
+    const selectedParent = diagram(project())?.nodes.find(node => node.id === selectedNode);
+    const parentId = targetId ?? (!data.source && selectedParent && acceptsInputs(selectedParent) ? selectedParent.id : null);
+    place(data, Math.max(0, (event.clientX - rect.left) / getZoom() - data.dx), Math.max(0, (event.clientY - rect.top) / getZoom() - data.dy), parentId, Boolean(targetId));
   };
   function render(p, switching, active) {
+    cancelDrag?.();
     locked = switching || !p;
     add.disabled = switching;
     const tree = diagram(p);
+    const treeKey = p && `${p.id}/${tree?.id ?? ''}`;
     links.replaceChildren();
     for (const item of p?.diagrams ?? []) {
-      const button = sysmlButton(item.name, () => { selected = item.id; navigate('safety-fta'); });
+      const button = sysmlButton(item.name, () => activate(item.id));
       const openModelDialog = event => {
         event.preventDefault();
         if (!locked) showModelDialog(item);
@@ -233,13 +354,18 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
       if (active && item === tree) button.setAttribute('aria-current', 'true');
       links.append(button);
     }
-    if (!active || visibleTree !== tree?.id) {
+    if (!active || visibleTree !== treeKey) {
       connecting = false;
       from = null;
       selectedNode = null;
     }
-    visibleTree = tree?.id;
     if (!active) return;
+    if (visibleTree !== treeKey) {
+      setZoom(1);
+      viewport.scrollLeft = 0;
+      viewport.scrollTop = 0;
+      visibleTree = treeKey;
+    }
     missionLabel.textContent = p ? `Mission Time ${SysmlModel.missionTime(p.workspaceData)} h` : '';
     if (evaluation && (!tree || evaluation.key !== evaluationKey(p, tree))) evaluation = null;
     evaluationStatus.textContent = evaluation?.message ?? '';
@@ -251,30 +377,33 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
     canvas.style.minHeight = Math.max(480, ...(tree?.nodes ?? []).map(n => n.y + 240)) + 'px';
     heading.textContent = tree?.name ?? (p ? 'FTA 1' : 'FTA · 프로젝트를 먼저 열어 주세요');
     canvas.replaceChildren();
+    const paletteScroll = palette.scrollTop;
     palette.replaceChildren(el('strong', '', '팔레트'));
-    function tool(name, data) {
-      const button = sysmlButton(name, () => {
+    function tool(list, data) {
+      const button = sysmlButton(data.name ?? labels[data.type], () => {
         const count = tree?.nodes.length ?? 0;
         place(data, 20 + count % 3 * 145, 20 + Math.floor(count / 3) * 150);
       });
-      button.prepend(symbol(data.type));
+      button.prepend(symbol(data));
       button.disabled = locked;
       draggable(button, data);
-      palette.append(button);
+      list.append(button);
     }
-    for (const [type, name] of Object.entries(labels)) tool(name, { type });
-    const connect = sysmlButton('커넥터', () => {
-      connecting = !connecting;
-      from = null;
-      updateConnectionTool();
-    });
-    const hint = el('small');
-    function updateConnectionTool() {
-      connect.setAttribute('aria-pressed', String(connecting));
-      hint.textContent = connecting ? (from ? '자식 기호를 선택하세요.' : '부모 기호를 선택하세요.') : '';
-    }
+    const inspector = el('div', 'fta-inspector');
     connect.disabled = locked || !tree?.nodes.length;
-    palette.append(connect, hint);
+    palette.append(connect, hint, inspector);
+    for (const [title, tools] of groups) {
+      const category = el('details', 'fta-tool-group');
+      category.open = expandedGroups.has(title);
+      category.ontoggle = () => {
+        if (category.open) expandedGroups.add(title);
+        else expandedGroups.delete(title);
+      };
+      const list = el('div', 'fta-tool-list');
+      for (const data of tools) tool(list, data);
+      category.append(el('summary', '', title), list);
+      palette.append(category);
+    }
     if (from && !tree?.nodes.some(node => node.id === from)) {
       connecting = false;
       from = null;
@@ -291,9 +420,9 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
         const child = positions.get(edge.sourceId);
         const parent = positions.get(edge.targetId);
         const upper = tree.nodes.find(n => n.id === edge.targetId);
-        const gate = ['or', 'and', 'voting'].includes(upper.type);
-        const endX = parent.x + 2 * (gate ? (child.x < parent.x ? 23 : 41) : 32);
-        const endY = parent.y + 2 * (gate ? (upper.type === 'and' ? 51 : 47.615) : upper.type === 'event' && upper.role !== 'basic' ? 50 : 52);
+        const pin = gateTypes.has(upper.type) && upper.type !== 'not' ? (child.x < parent.x ? 23 : 41) : 32;
+        const endX = parent.x + 2 * pin;
+        const endY = parent.y + 2 * inputAnchor(upper, pin);
         const middle = (child.y + 24 + endY) / 2;
         const path = document.createElementNS(ns, 'path');
         path.setAttribute('d', 'M' + (child.x + 64) + ' ' + (child.y + 24) + 'V' + middle + 'H' + endX + 'V' + endY);
@@ -302,19 +431,20 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
     }
     drawLines();
     function updateInspector() {
-      palette.querySelector('.fta-role')?.remove();
+      inspector.replaceChildren();
       const inspected = tree?.nodes.find(node => node.id === selectedNode);
       remove.disabled = locked || !inspected;
       if (!inspected) selectedNode = null;
       if (!inspected) return;
       const panel = el('div', 'fta-role');
-      if (inspected.role) panel.append(el('strong', '', roles[inspected.role]));
+      panel.append(el('strong', '', kindLabel(inspected)));
       for (const [key, title] of [['name', '라벨'], ['fill', '채우기'], ['stroke', '테두리']]) {
         const label = el('label', '', title);
         const input = el('input');
         input.type = key === 'name' ? 'text' : 'color';
         input.value = inspected[key];
         input.maxLength = SysmlModel.limits.maxNameLength;
+        input.disabled = locked;
         input.onchange = () => {
           const value = input.value.trim() || inspected[key];
           edit(p => { diagram(p).nodes.find(n => n.id === inspected.id)[key] = value; });
@@ -322,11 +452,17 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
         label.append(input);
         panel.append(label);
       }
-      if (inspected.type === 'event') {
-        if (!tree.connectors.some(edge => edge.targetId === inspected.id)) {
+      const inputs = inputNodes(tree, inspected);
+      if (variableEvents.has(inspected.type)) {
+        if (inspected.type === 'event') {
+          selectField('eventKind', '이벤트 종류', { '': '연결 기준 (기존)', ...roles },
+            value => updateField('eventKind', value || undefined));
+        }
+        if (!inputs.length && !['intermediate', 'top'].includes(inspected.eventKind)) {
           selectField('probabilityModel', '확률 모델', SysmlModel.faultTreeProbabilityModels);
           if (inspected.probabilityModel === 'fixed') {
-            numericField('probability', '확률 (0~1)', '0', 'any', '1');
+            numericField('probability', inspected.type === 'conditional' ? '조건 충족 확률 (0~1)' : '확률 (0~1)',
+              '0', 'any', '1', ['conditional', 'undeveloped'].includes(inspected.type));
           } else if (inspected.probabilityModel === 'derived') {
             numericField('derivedPercent', 'Safety mechanism 확률 (%)', '0', 'any', '100');
           } else {
@@ -336,11 +472,65 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
             if (inspected.exponentialMode === 'monitoring') numericField('inspectionInterval', '검사 주기 τ (h)', '0', 'any');
           }
         }
-        const result = evaluation?.results?.get(inspected.id);
-        if (result) panel.append(el('output', 'fta-inspector-result', resultLabel(result)));
       }
-      if (inspected.type === 'voting') numericField('threshold', 'VOTING 기준 (m-of-n)', '1', '1');
-      function selectField(key, title, options) {
+      if (inspected.type === 'house') {
+        selectField('houseOn', 'House 상태', { true: 'ON (참)', false: 'OFF (거짓)' },
+          value => updateField('houseOn', value === 'true'));
+      }
+      if (inspected.type === 'transfer') {
+        selectField('transferDirection', 'Transfer 방향', { '': '직접 연결 (기존)', in: 'IN', out: 'OUT' },
+          value => updateField('transferDirection', value || undefined));
+        if (inspected.transferDirection === 'in') {
+          const targets = { '': 'Transfer OUT 선택' };
+          for (const model of p.diagrams) {
+            for (const node of model.nodes) {
+              if (node.type === 'transfer' && node.transferDirection === 'out') {
+                targets[JSON.stringify([model.id, node.id])] = model.name + ' / ' + node.name;
+              }
+            }
+          }
+          const targetKey = JSON.stringify([inspected.transferTargetDiagramId ?? tree.id, inspected.transferTargetId]);
+          addSelect('참조할 OUT', targets, Object.hasOwn(targets, targetKey) ? targetKey : '', value => {
+            edit(p => {
+              const [diagramId, targetId] = value ? JSON.parse(value) : [];
+              const node = diagram(p).nodes.find(n => n.id === inspected.id);
+              node.transferTargetDiagramId = diagramId;
+              node.transferTargetId = targetId;
+            });
+          });
+        }
+      }
+      if (inspected.type === 'voting') numericField('threshold', '발생 기준 m (m-of-n)', '1', '1');
+      if (inspected.type === 'spare') {
+        numericField('spareRequired', '필요한 정상 구성요소 수', '1', '1');
+        selectField('spareMode', '대기 방식', { cold: 'Cold', warm: 'Warm', hot: 'Hot' });
+        if (inspected.spareMode === 'warm') numericField('standbyFactor', '대기 고장률 비율 (0~1)', '0', 'any', '1');
+      }
+      if (inputCounts[inspected.type]) panel.append(el('small', '', '필요한 입력 ' + inputCounts[inspected.type]));
+      if (inputs.length) {
+        const ordered = ['pand', 'seq', 'spare'].includes(inspected.type);
+        const inputList = el(ordered ? 'ol' : 'ul', 'fta-input-list');
+        if (ordered) inputs.sort((first, second) => first.x - second.x);
+        for (const child of inputs) {
+          const row = el('li', '', child.name);
+          const disconnect = sysmlButton('연결 해제', () => edit(draft => {
+            const model = diagram(draft);
+            model.connectors = model.connectors.filter(edge => edge.targetId !== inspected.id || edge.sourceId !== child.id);
+          }));
+          disconnect.disabled = locked;
+          disconnect.setAttribute('aria-label', child.name + ' 연결 해제');
+          row.append(disconnect);
+          inputList.append(row);
+        }
+        panel.append(el('strong', '', ordered ? '입력 순서 (왼쪽 → 오른쪽)' : '입력'), inputList);
+      }
+      const result = evaluation?.results?.get(inspected.id);
+      if (result) panel.append(el('output', 'fta-inspector-result', resultLabel(result)));
+
+      function selectField(key, title, options, apply = value => updateField(key, value)) {
+        addSelect(title, options, inspected[key] ?? '', apply);
+      }
+      function addSelect(title, options, current, apply) {
         const label = el('label', '', title);
         const select = el('select');
         for (const [value, caption] of Object.entries(options)) {
@@ -348,39 +538,44 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
           option.value = value;
           select.append(option);
         }
-        select.value = inspected[key];
-        select.onchange = () => updateField(key, select.value);
+        select.value = current;
+        select.disabled = locked;
+        select.onchange = () => apply(select.value);
         label.append(select);
         panel.append(label);
       }
       function updateField(key, value) {
         edit(p => { diagram(p).nodes.find(n => n.id === inspected.id)[key] = value; });
       }
-      function numericField(key, title, min, step, max) {
+      function numericField(key, title, min, step, max, optional = false) {
         const label = el('label', '', title);
         const input = el('input');
         input.type = 'number';
         input.min = min;
         input.step = step;
         if (max !== undefined) input.max = max;
-        input.required = true;
+        input.required = !optional;
+        input.disabled = locked;
         input.value = inspected[key] ?? '';
         input.onchange = () => {
           if (!input.reportValidity()) {
             input.value = inspected[key] ?? '';
             return;
           }
-          updateField(key, input.valueAsNumber);
+          updateField(key, !input.value && optional ? null : input.valueAsNumber);
         };
         label.append(input);
         panel.append(label);
       }
-      palette.append(panel);
+      inspector.append(panel);
     }
     updateInspector();
     for (const node of tree?.nodes ?? []) {
-      const button = symbol(node.type, node.role, false);
+      const button = symbol(node, false);
       button.dataset.nodeId = node.id;
+      button.oncontextmenu = event => {
+        if (!locked) showDeleteMenu(event, '기호 삭제', () => removeNode(node.id));
+      };
       button.removeAttribute('aria-hidden');
       button.classList.add('fta-node');
       button.setAttribute('role', 'button');
@@ -394,7 +589,13 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
         button.setAttribute('aria-pressed', 'true');
         updateInspector();
         if (!connecting) return;
-        if (!from) from = node.id;
+        if (!from) {
+          if (!acceptsInputs(node)) {
+            hint.textContent = '하위 입력을 받을 수 있는 부모 기호를 선택하세요.';
+            return;
+          }
+          from = node.id;
+        }
         else if (from !== node.id) {
           const parentId = from;
           from = null;
@@ -425,18 +626,18 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
         }
       };
       button.setAttribute('aria-pressed', String(node.id === selectedNode));
-      button.setAttribute('aria-label', (roles[node.role] ?? labels[node.type]) + ' · ' + node.name);
+      button.setAttribute('aria-label', kindLabel(node) + ' · ' + node.name);
       button.style.fill = node.fill;
       button.style.stroke = node.stroke;
       const caption = document.createElementNS(ns, 'text');
       caption.classList.add('fta-inner-label');
       const title = document.createElementNS(ns, 'title');
-      const result = node.type === 'event' && evaluation?.results?.get(node.id);
+      const result = evaluation?.results?.get(node.id);
       title.textContent = result ? `${node.name}\n${resultLabel(result)}` : node.name;
-      const resultBadge = result ? el('div', 'fta-node-result') : null;
+      const resultBadge = result && !gateTypes.has(node.type) && node.type !== 'transfer' ? el('div', 'fta-node-result') : null;
       if (resultBadge) {
         resultBadge.append(el('div', '', `확률 ${result.probability.toExponential(5)}`),
-          el('div', '', `f(t) ${result.frequency.toExponential(5)} 1/h`));
+          el('div', '', frequencyLabel(result)));
         button.setAttribute('aria-label', `${button.getAttribute('aria-label')} · ${resultLabel(result)}`);
       }
       const available = node.type === 'transfer' ? 22 : node.role === 'top' || node.role === 'intermediate' ? 50 : 33;
@@ -448,7 +649,7 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
       rows.forEach((row, i) => {
         const span = document.createElementNS(ns, 'tspan');
         span.setAttribute('x', '32');
-        const center = node.type === 'transfer' ? 42 : node.type === 'voting' ? 38 : 33;
+        const center = node.type === 'transfer' ? 45 : node.type === 'voting' ? 39 : 33;
         span.setAttribute('y', center + 2 + (i - (rows.length - 1) / 2) * 6);
         span.textContent = row;
         caption.append(span);
@@ -465,31 +666,46 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
       }
       position(node.x, node.y);
       button.onpointerdown = event => {
-        if (event.button !== 0 || locked) return;
+        if (!event.isPrimary || event.button !== 0 || locked) return;
         moved = false;
         if (connecting) return;
         const rect = canvas.getBoundingClientRect();
-        const dx = (event.clientX - rect.left) / zoom - node.x;
-        const dy = (event.clientY - rect.top) / zoom - node.y;
-        button.setPointerCapture(event.pointerId);
+        const dx = (event.clientX - rect.left) / getZoom() - node.x;
+        const dy = (event.clientY - rect.top) / getZoom() - node.y;
+        const { pointerId } = event;
+        button.focus({ preventScroll: true });
+        button.setPointerCapture(pointerId);
         button.onpointermove = move => {
+          if (move.pointerId !== pointerId) return;
           const bounds = canvas.getBoundingClientRect();
-          const x = Math.max(0, Math.round((move.clientX - bounds.left) / zoom - dx));
-          const y = Math.max(0, Math.round((move.clientY - bounds.top) / zoom - dy));
+          const x = Math.max(0, Math.round((move.clientX - bounds.left) / getZoom() - dx));
+          const y = Math.max(0, Math.round((move.clientY - bounds.top) / getZoom() - dy));
           if (!moved && Math.hypot(x - node.x, y - node.y) < 3) return;
           moved = true;
           position(x, y);
           drawLines();
         };
-        button.onpointerup = button.onpointercancel = end => {
-          button.onpointermove = button.onpointerup = button.onpointercancel = null;
-          if (end.type === 'pointercancel') {
+        function finish(commit) {
+          cancelDrag = null;
+          button.onpointermove = button.onpointerup = button.onpointercancel = button.onlostpointercapture = null;
+          if (!commit) {
             position(node.x, node.y);
             drawLines();
           } else if (moved) {
             const point = positions.get(node.id);
             place({ move: node.id }, point.x, point.y);
           }
+        }
+        button.onpointerup = end => {
+          if (end.pointerId === pointerId) finish(true);
+        };
+        button.onpointercancel = button.onlostpointercapture = end => {
+          if (end.pointerId === pointerId) finish(false);
+        };
+        cancelDrag = () => {
+          moved = true;
+          finish(false);
+          if (button.hasPointerCapture(pointerId)) button.releasePointerCapture(pointerId);
         };
       };
       button.ondblclick = () => {
@@ -509,13 +725,18 @@ function createFaultTreeEditor({ project, edit, navigate, showModelDialog }) {
           if (value && value !== node.name) edit(p => { diagram(p).nodes.find(n => n.id === node.id).name = value; });
         };
         input.onkeydown = event => {
+          if (event.isComposing || !['Escape', 'Enter'].includes(event.key)) return;
+          event.preventDefault();
           if (event.key === 'Escape') input.value = node.name;
-          if (['Escape', 'Enter'].includes(event.key) && !event.isComposing) input.blur();
+          input.blur();
+          (button.isConnected ? button : viewport).focus({ preventScroll: true });
         };
       };
       canvas.append(button);
       if (resultBadge) canvas.append(resultBadge);
     }
+    palette.scrollTop = paletteScroll;
   }
-  return { element, navigation, render };
+  function activate(id) { selected = id; navigate('safety-fta'); }
+  return { element, navigation, render, activate };
 }

@@ -9,7 +9,7 @@ const workspaceMenu = [
     id: 'checklist',
     title: '체크리스트',
     description: '모델과 분석 결과의 검토 상태와 근거를 기록합니다.',
-    features: ['검토 대상과 대상 리비전 지정', '충족·미충족 판단과 근거 기록'],
+    features: ['검토 기준선과 대상 리비전의 변경 이력'],
     links: ['requirements']
   },
   {
@@ -25,7 +25,7 @@ const workspaceMenu = [
     ]
   },
   {
-    title: '리스크 결정',
+    title: '해저드&리스크 분석',
     icon: '△',
     children: [
       { id: 'risk-agpl', title: 'ISO 25119 · AgPLr', createContent: () => riskPage('risk-agpl') },
@@ -44,12 +44,12 @@ const workspaceMenu = [
   },
   {
     title: '안전분석 - 가이드워드',
-    icon: '◇',
+    icon: 'safety-guidewords',
     children: [{ id: 'guidewords', title: '가이드워드', createContent: createGuidewordAnalysis }]
   },
   {
     title: '안전분석 - 워크시트',
-    icon: '◇',
+    icon: 'safety-worksheet',
     children: [
       {
         id: 'fmea',
@@ -62,36 +62,36 @@ const workspaceMenu = [
         id: 'fmeca',
         title: 'FMECA',
         description: '고장 모드와 영향 분석을 바탕으로 각 고장의 치명도를 평가합니다.',
-        features: ['FMEA 행과 치명도 평가 연결', '평가 기준, 근거와 우선순위 기록'],
+        features: ['개별 FMEA 행과 치명도 평가 연결', '치명도 계산'],
         links: ['fmea', 'fmeda']
       },
       {
         id: 'fmeda',
         title: 'FMEDA',
         description: '하드웨어 고장률과 진단 효과를 고장 모드별로 검토합니다.',
-        features: ['부품 고장률·모드 비율·출처 기록', '진단 커버리지에 따른 검출·미검출 고장률 확인'],
+        features: ['부품 고장률과 모드 비율의 구조화된 입력', '진단 커버리지에 따른 검출·미검출 고장률 계산'],
         links: ['sysml', 'fta', 'mission-profile']
       }
     ]
   },
   {
     title: '안전분석 - FTA, RBD',
-    icon: '◇',
+    icon: 'safety-logic',
     children: [
       { id: 'safety-fta', title: 'FTA', description: '최상위 사건을 일으키는 기본사상의 조합을 고장 트리로 분석합니다.' },
-      { id: 'safety-rbd', title: 'RBD', createContent: createRbdCalculator, description: '신뢰성 블록도로 시스템이 기능을 수행하는 데 필요한 구성요소의 관계를 나타냅니다.' }
+      { id: 'safety-rbd', title: 'RBD', description: '신뢰성 블록도로 시스템이 기능을 수행하는 데 필요한 구성요소의 관계를 나타냅니다.' }
     ]
   },
   {
     title: '안전분석 - 종속 고장(CCF)',
-    icon: '◇',
+    icon: 'safety-dependent',
     children: [
       { id: 'dfa', title: '종속 고장 분석', description: '공통 원인 고장(CCF)과 연쇄 고장이 영향을 주는 요소와 독립성 가정을 검토합니다.', links: ['requirements', 'safety-fta'] }
     ]
   },
   {
     title: '안전분석 - 마코프 분석',
-    icon: '◇',
+    icon: 'safety-markov',
     children: [
       { id: 'safety-markov', title: '마코프 분석', createContent: createMarkovEditor, description: 'KS A IEC 61165의 상태 전이 기법으로 신뢰도, 가용도, 정비도와 안전 지표를 계산합니다.' }
     ]
@@ -345,7 +345,25 @@ function createWorkspace(root) {
   const projectPages = new Set(['guidewords', 'fmea', ...collectionCategories.map(category => category.id),
     'mission-profile', 'failure-rate-unit', 'safety-markov', 'markov-analysis']);
   const collectionBranches = new Map();
-  const sysmlWorkspace = createSysmlWorkspace({ navigate, mount: root, activeModule: () => activeId });
+  const historyPages = new Set(['guidewords', 'fmea', ...collectionCategories.map(category => category.id),
+    'safety-markov', 'markov-analysis']);
+  const modelFields = {
+    checklist: ['검토 항목', '판정 및 근거'],
+    dfa: ['관련 요소와 공유 자원', '공통 원인·연쇄 고장', '독립성 근거와 완화 조치'],
+    fmeca: ['고장 모드와 영향', '치명도 기준 및 평가 근거'],
+    fmeda: ['고장 모드와 고장률 근거', '진단 기구 및 진단 커버리지'],
+    fmea: []
+  };
+  const riskModels = new Set(['risk-agpl', 'risk-pl', 'risk-sil', 'hara', 'risk-msil', 'risk-dal']);
+  const managedModel = id => Object.hasOwn(modelFields, id) || riskModels.has(id);
+  const modelSelections = new Map();
+  let activeHistoryPage = null;
+  const sysmlWorkspace = createSysmlWorkspace({
+    navigate, mount: root, activeModule: () => activeId,
+    hasPageHistory: () => Boolean(activeHistoryPage),
+    beforeHistoryRestore: () => activeHistoryPage?.canRestoreProjectHistory?.() !== false,
+    onHistoryRestore: () => activeHistoryPage?.restoreProjectHistory()
+  });
 
   function element(tag, text, className) {
     const result = document.createElement(tag);
@@ -358,6 +376,190 @@ function createWorkspace(root) {
     const icon = workspaceIcon(symbol);
     icon.setAttribute('aria-hidden', 'true');
     control.prepend(icon);
+  }
+
+  function createAnalysisModels(module, data, options) {
+    const kind = module.id;
+    const page = element('section');
+    const toolbar = element('div', '', 'sysml-actions');
+    const body = element('div');
+    const status = element('p');
+    status.setAttribute('role', 'status');
+    page.append(toolbar, status, body);
+    const read = () => data.read('analysisModels') ?? [];
+    const selectionKey = JSON.stringify([data.projectId, kind]);
+    let selected = options?.derived ? '' : options?.modelId ?? modelSelections.get(selectionKey) ?? '';
+    let view;
+    let pending = false;
+    function control(label, action) {
+      const button = element('button', label);
+      button.type = 'button';
+      button.onclick = action;
+      return button;
+    }
+    function save(records) {
+      const saved = data.write('analysisModels', records);
+      status.textContent = saved ? '프로젝트 초안에 반영했습니다.' : '프로젝트 초안에 반영하지 못했습니다.';
+      return saved;
+    }
+    function update(changes) {
+      const records = read();
+      if (!records.some(record => record.id === selected)) return false;
+      return save(records.map(record => record.id === selected ? { ...record, ...changes } : record));
+    }
+    function ready() {
+      if (!pending) return true;
+      status.textContent = '작성 중인 모델 속성을 저장하거나 취소하세요.';
+      return false;
+    }
+    function add(records) {
+      if (!ready()) return;
+      const name = window.prompt(module.title + ' 모델 이름', module.title + ' ' + (records.length + 1))
+        ?.trim().slice(0, SysmlModel.limits.maxNameLength);
+      if (!name) return;
+      const record = { id: SysmlModel.newId(), kind, name };
+      if (save([...read(), record])) { selected = record.id; draw(); }
+    }
+    function draw() {
+      pending = false;
+      view = null;
+      toolbar.replaceChildren();
+      body.replaceChildren();
+      const all = read();
+      const records = all.filter(record => record.kind === kind);
+      const current = records.find(record => record.id === selected) ?? (kind === 'fmea' && !selected ? null : records[0]);
+      selected = current?.id ?? '';
+      modelSelections.set(selectionKey, selected);
+      const picker = element('select');
+      picker.setAttribute('aria-label', module.title + ' 모델');
+      if (kind === 'fmea') picker.add(new Option('기본 FMEA', ''));
+      for (const record of records) picker.add(new Option(record.name, record.id));
+      picker.value = selected;
+      picker.onchange = () => {
+        if (!ready()) { picker.value = selected; return; }
+        selected = picker.value;
+        draw();
+      };
+      toolbar.append(control('+ ' + module.title + ' 추가', () => add(records)));
+      if (picker.options.length) toolbar.append(picker);
+      if (!current) {
+        if (kind === 'fmea') {
+          view = createFmeaWorksheet(currentWorkspaceUser, data, options);
+          const remove = control('기본 FMEA 비우기', () => {
+            if (!(data.read('fmea') ?? []).length) {
+              status.textContent = '삭제할 기본 FMEA 행이 없습니다.';
+              return;
+            }
+            if (window.confirm('기본 FMEA의 모든 행을 삭제할까요?') && data.write('fmea', [])) view.restoreProjectHistory();
+          });
+          toolbar.append(remove);
+          body.append(view);
+        } else {
+          body.append(element('p', '이 프로젝트에 ' + module.title + ' 모델을 추가하세요.'));
+          if (riskModels.has(kind)) body.append(riskPage(kind));
+        }
+        return;
+      }
+      const form = element('form', '', 'markov-fields');
+      function field(label, input) {
+        const wrapper = element('label', label, 'sysml-field');
+        wrapper.append(input);
+        form.append(wrapper);
+        return input;
+      }
+      const name = field('모델 이름', element('input'));
+      name.value = current.name;
+      name.required = true;
+      name.maxLength = SysmlModel.limits.maxNameLength;
+      const models = data.guidewords.read().models;
+      const source = field('대상 SysML 모델', element('select'));
+      source.add(new Option('미지정', ''));
+      for (const model of models) source.add(new Option(model.name, model.id));
+      if (current.modelId && !models.some(model => model.id === current.modelId)) {
+        source.add(new Option('원본 모델 누락', current.modelId));
+      }
+      source.value = current.modelId ?? '';
+      const related = field('관련 분석 모델', element('select'));
+      related.add(new Option('미지정', ''));
+      const candidates = [...all, ...data.relatedModels()].filter(record => record.id !== current.id);
+      for (const record of candidates) {
+        related.add(new Option((modules.get(record.kind)?.title ?? record.kind) + ' / ' + record.name, record.id));
+      }
+      if (current.relatedId && !candidates.some(record => record.id === current.relatedId)) {
+        related.add(new Option('관련 모델 누락', current.relatedId));
+      }
+      related.value = current.relatedId ?? '';
+      const fields = (modelFields[kind] ?? ['해저드와 운용 상황', '판정 근거 및 안전목표']).map((label, index) => {
+        const input = field(label, element('textarea'));
+        input.value = current.fields?.[index] ?? '';
+        return input;
+      });
+      form.addEventListener('input', () => { pending = true; });
+      const actions = element('div', '', 'sysml-actions');
+      const submit = element('button', '모델 속성 저장');
+      actions.append(submit, control('취소', draw));
+      if (models.some(model => model.id === current.modelId)) {
+        actions.append(control('대상 SysML 열기', () => { if (ready()) sysmlWorkspace.activateModel(current.modelId); }));
+      }
+      const link = candidates.find(record => record.id === current.relatedId);
+      if (link && modules.has(link.kind)) actions.append(control('관련 분석 열기', () => {
+        if (!ready()) return;
+        const editor = { requirements: sysmlWorkspace.req, 'safety-fta': sysmlWorkspace.fta, 'safety-rbd': sysmlWorkspace.rbd }[link.kind];
+        if (editor) editor.activate(link.modelId);
+        else navigate(link.kind, { modelId: link.modelId ?? link.id });
+      }));
+      actions.append(control('모델 삭제', () => {
+        if (ready() && window.confirm('‘' + current.name + '’ 모델을 삭제할까요?') &&
+            save(read().filter(record => record.id !== current.id))) { selected = ''; draw(); }
+      }));
+      form.append(actions);
+      form.onsubmit = event => {
+        event.preventDefault();
+        const title = name.value.trim();
+        if (title && update({ name: title, modelId: source.value, relatedId: related.value, fields: fields.map(input => input.value) })) draw();
+      };
+      body.append(form);
+      if (riskModels.has(kind)) body.append(riskPage(kind, current.values, values => update({ values })));
+      if (kind === 'fmea') {
+        const scoped = {
+          ...data,
+          read: key => key === 'fmea' ? read().find(record => record.id === current.id)?.rows ?? [] : data.read(key),
+          write: (key, value) => key === 'fmea' ? update({ rows: value }) : data.write(key, value)
+        };
+        if (models.some(model => model.id === current.modelId)) body.append(control('SysML에서 FMEA 행 도출', () => {
+          if (!ready()) return;
+          const rows = data.deriveFmeaRows(current.modelId, scoped.read('fmea'));
+          if (rows && update({ rows: identifyFmeaRows(rows) })) view.restoreProjectHistory();
+        }));
+        view = createFmeaWorksheet(currentWorkspaceUser, scoped, { allowLegacyImport: false });
+        body.append(view);
+      }
+      if (kind === 'fmeca' || kind === 'fmeda') {
+        const fmeaSources = [
+          { id: 'base-fmea', name: '기본 FMEA', rows: data.read('fmea') ?? [] },
+          ...all.filter(model => model.kind === 'fmea').map(model => ({ ...model, rows: model.rows ?? [] }))
+        ];
+        view = createFailureAssessmentWorksheet(current, data, changes => ready() && update(changes), fmeaSources, id => {
+          if (!ready()) return null;
+          const records = read();
+          const model = records.find(item => item.kind === 'fmea' && item.id === id);
+          if (id !== 'base-fmea' && !model) return null;
+          const original = model ? model.rows ?? [] : data.read('fmea') ?? [];
+          const rows = identifyFmeaRows(original);
+          if (rows.some((row, index) => row !== original[index])) {
+            const saved = model ? save(records.map(item => item.id === id ? { ...item, rows } : item)) : data.write('fmea', rows);
+            if (!saved) return null;
+          }
+          return { id, name: model?.name ?? '기본 FMEA', rows };
+        });
+        body.append(view);
+      }
+    }
+    page.canRestoreProjectHistory = ready;
+    page.canLeave = ready;
+    page.restoreProjectHistory = draw;
+    draw();
+    return page;
   }
 
   function moduleButton(module) {
@@ -380,7 +582,14 @@ function createWorkspace(root) {
           navigate(item.entry);
         });
         group.append(summary, links);
-        container.append(group);
+        const row = element('div', '', 'workspace-menu-group');
+        const groupHelp = element('button', 'Help', 'workspace-group-help');
+        groupHelp.type = 'button';
+        groupHelp.setAttribute('aria-label', item.title + ' 도움말');
+        groupHelp.setAttribute('aria-haspopup', 'dialog');
+        groupHelp.onclick = () => help.open(null, group, item.title);
+        row.append(group, groupHelp);
+        container.append(row);
         groups.push(group);
         addMenuItems(item.children, links, [...ancestors, { title: item.title, group, summary }]);
         continue;
@@ -420,11 +629,19 @@ function createWorkspace(root) {
         }
       }
       if (item.id === 'safety-fta') container.append(sysmlWorkspace.fta.navigation);
+      if (item.id === 'safety-rbd') container.append(sysmlWorkspace.rbd.navigation);
       modules.set(item.id, { ...item, ancestors, button });
     }
   }
 
   addMenuItems(workspaceMenu, nav);
+  const openHelp = topic => navigate('help', { helpTopic: topic });
+  const help = createWorkspaceHelp(root, modules, openHelp);
+  const helpButton = root.querySelector('#module-help');
+  helpButton.onclick = () => {
+    if (activeId === 'safety-fta') openHelp(activeId);
+    else help.open(activeId);
+  };
 
   function refreshCollectionNavigation(expandForFmea = false) {
     const projectData = sysmlWorkspace.projectData();
@@ -517,7 +734,7 @@ function createWorkspace(root) {
 
   function render(moduleId, options) {
     const module = modules.get(moduleId);
-    if (moduleId === activeId && !options?.derived) {
+    if (moduleId === activeId && !options?.derived && !options?.helpTopic && !options?.modelId) {
       refreshCollectionNavigation();
       setMenuOpen(false);
       sysmlWorkspace.render(moduleId, false);
@@ -526,13 +743,15 @@ function createWorkspace(root) {
     if (activeId === 'sysml') sysmlWorkspace.leaveEditor();
     modules.get(activeId)?.button?.removeAttribute('aria-current');
     activeId = moduleId;
+    if (moduleId === 'safety-fta') helpButton.removeAttribute('aria-haspopup');
+    else helpButton.setAttribute('aria-haspopup', 'dialog');
     module.button?.setAttribute('aria-current', 'page');
     for (const { group } of module.ancestors) group.open = true;
     if (module.category) collectionBranches.get(moduleId).setExpanded(true);
     if (moduleId === 'fmea') {
       for (const { group } of modules.get(collectionCategories[0].id).ancestors) group.open = true;
     }
-    if (['safety-fta', 'safety-markov', 'markov-analysis'].includes(moduleId)) {
+    if (['safety-fta', 'safety-rbd', 'safety-markov', 'markov-analysis'].includes(moduleId)) {
       for (const { group } of modules.get('sysml').ancestors) group.open = true;
     }
     const breadcrumbs = module.ancestors.map(ancestor => ancestor.title);
@@ -542,23 +761,40 @@ function createWorkspace(root) {
     description.textContent = module.description;
     description.hidden = !module.description;
     document.title = module.title + ' | 안전분석 공업 수학';
-    root.classList.toggle('workspace-sysml', ['sysml', 'requirements', 'safety-markov', 'markov-analysis'].includes(moduleId));
+    root.classList.toggle('workspace-sysml', ['sysml', 'requirements', 'safety-rbd', 'safety-markov', 'markov-analysis'].includes(moduleId));
 
-    root.classList.toggle('workspace-wide', Boolean(module.category) || ['fmea', 'guidewords', 'safety-fta'].includes(moduleId));
     content.replaceChildren();
+    activeHistoryPage = null;
     refreshCollectionNavigation(moduleId === 'fmea');
     if (moduleId === 'projects' || moduleId === 'sysml') {
       content.append(sysmlWorkspace[moduleId]);
     } else if (moduleId === 'safety-fta') {
       content.append(sysmlWorkspace.fta.element);
+    } else if (moduleId === 'safety-rbd') {
+      content.append(sysmlWorkspace.rbd.element);
+    } else if (moduleId === 'help') {
+      content.append(help.full(options?.helpTopic));
     } else if (moduleId === 'requirements') {
       content.append(sysmlWorkspace.req.element);
+    } else if (managedModel(moduleId)) {
+      const data = sysmlWorkspace.projectData();
+      if (data) {
+        activeHistoryPage = createAnalysisModels(module, data, options);
+        content.append(sysmlWorkspace.historyActions, activeHistoryPage);
+      } else {
+        content.append(element('p', '프로젝트를 먼저 열거나 만드세요.'), moduleButton(modules.get('projects')));
+        if (riskModels.has(moduleId)) content.append(riskPage(moduleId));
+      }
     } else if (projectPages.has(moduleId)) {
       const projectData = sysmlWorkspace.projectData();
       if (projectData) {
         const page = module.category
           ? createAnalysisCollections(currentWorkspaceUser, projectData, module.category, refreshCollectionNavigation)
           : module.createContent(currentWorkspaceUser, projectData, options);
+        if (historyPages.has(moduleId)) {
+          activeHistoryPage = page;
+          content.append(sysmlWorkspace.historyActions);
+        }
         content.append(page);
         page.refreshRate?.();
       } else {
@@ -588,19 +824,22 @@ function createWorkspace(root) {
     }
 
     back.disabled = history.length === 0;
-    back.title = moduleId === 'sysml' ? '이전 메뉴로 이동' : '뒤로가기 (Ctrl+Z)';
+    back.title = '이전 메뉴로 이동';
     setMenuOpen(false);
     sysmlWorkspace.render(moduleId, true);
     title.focus();
   }
 
   function navigate(moduleId, options) {
+    if ((moduleId !== activeId || options?.modelId || options?.derived) &&
+        activeHistoryPage?.canLeave?.() === false) return;
     if (activeId === 'requirements' && moduleId !== activeId && !sysmlWorkspace.req.flushPending()) return;
     if (moduleId !== activeId) history.push(activeId);
     render(moduleId, options);
   }
 
   function goBack() {
+    if (activeHistoryPage?.canLeave?.() === false) return;
     if (activeId === 'requirements' && !sysmlWorkspace.req.flushPending()) return;
     if (history.length > 0) render(history.pop());
   }
@@ -609,27 +848,26 @@ function createWorkspace(root) {
     setMenuOpen(menuToggle.getAttribute('aria-expanded') === 'false');
   });
   back.addEventListener('click', goBack);
-  root.addEventListener('keydown', (event) => {
-    if (event.defaultPrevented) return;
+  document.addEventListener('keydown', (event) => {
+    if (root.hidden || event.defaultPrevented ||
+        (!root.contains(event.target) && event.target !== document.body)) return;
     if (sysmlWorkspace.handleKey(event)) {
       event.preventDefault();
+      if (document.activeElement === document.body) title.focus({ preventScroll: true });
       return;
     }
     if (event.key === 'Escape' && menuToggle.getAttribute('aria-expanded') === 'true') {
       setMenuOpen(false);
       menuToggle.focus();
     }
-    if (activeId === 'sysml' || !event.ctrlKey || event.shiftKey || event.altKey ||
-        event.key.toLowerCase() !== 'z' || !history.length ||
-        event.target.closest('input, textarea, select, [contenteditable], [role="textbox"]')) return;
-    event.preventDefault();
-    goBack();
   });
 
   function reset() {
+    help.close();
     sysmlWorkspace.stop();
     history.length = 0;
     moduleContent.clear();
+    modelSelections.clear();
     modules.get(activeId)?.button?.removeAttribute('aria-current');
     activeId = null;
     for (const group of groups) group.open = false;

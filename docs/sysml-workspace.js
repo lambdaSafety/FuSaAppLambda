@@ -1,4 +1,4 @@
-function createSysmlWorkspace({ navigate, mount, activeModule }) {
+function createSysmlWorkspace({ navigate, mount, activeModule, hasPageHistory, beforeHistoryRestore, onHistoryRestore }) {
   const { limits, modelKinds } = SysmlModel;
   const projectButton = mount.querySelector('#current-project');
   projectButton.addEventListener('click', () => navigate('projects'));
@@ -22,7 +22,8 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
   const projectPlaceholder = sysmlElement('p', 'sysml-prompt');
   const projectHeading = sysmlElement('h2', '', '내 프로젝트');
   const dashboard = sysmlElement('div', 'sysml-dashboard');
-  dashboard.append(projectHeading, projectList, projectPlaceholder);
+  const refreshProjectList = sysmlButton('목록 새로고침', () => void refreshProjects());
+  dashboard.append(projectHeading, refreshProjectList, projectList, projectPlaceholder);
   const sysml = sysmlElement('div', 'sysml-workspace');
   const empty = sysmlElement('div', 'sysml-empty');
   const emptyTitle = sysmlElement('h2');
@@ -62,6 +63,7 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
         button.setAttribute('aria-pressed', String(button.closest('[data-model-id]').dataset.modelId === model()?.id && button.dataset.itemId === editor.selectedId()));
       }
     }, renameModel: () => showModelDialog(model()), removeModel: () => removeModel() });
+  const rbd = createRbdEditor({ project, edit, navigate, undo, redo, showModelDialog: showRbdModelDialog });
   const fta = createFaultTreeEditor({ project, edit, navigate, showModelDialog: showFtaModelDialog });
   const req = createReqWorkspace({ project, edit, navigate, renameModel: showReqModelDialog, removeModel: removeReqModel,
     requestModel() {
@@ -75,8 +77,19 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
   fta.element.prepend(ftaBar.element);
   const projectBar = createBar(true);
   const editorBar = createBar(false);
+  const historyActions = sysmlElement('div', 'sysml-actions');
+  const pageHistoryActions = createHistoryActions();
+  historyActions.append(pageHistoryActions.undoButton, pageHistoryActions.redoButton);
   projects.append(projectBar.element, dashboard);
   sysml.append(editorBar.element, empty, editor.element);
+
+  function createHistoryActions() {
+    const undoButton = sysmlButton('실행 취소', undo, { icon: 'undo' });
+    const redoButton = sysmlButton('다시 실행', redo, { icon: 'redo' });
+    undoButton.title = '실행 취소 (Ctrl+Z)';
+    redoButton.title = '다시 실행 (Ctrl+Shift+Z)';
+    return { undoButton, redoButton };
+  }
 
   function createBar(isProjectPage) {
     const element = sysmlElement('section', 'sysml-project-bar');
@@ -104,10 +117,7 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
         sysmlButton('새 프로젝트', () => showProjectDialog(), { icon: 'plus' })
       );
     } else {
-      undoButton = sysmlButton('실행 취소', () => undo(), { icon: 'undo' });
-      redoButton = sysmlButton('다시 실행', () => redo(), { icon: 'redo' });
-      undoButton.title = '실행 취소 (Ctrl+Z)';
-      redoButton.title = '다시 실행 (Ctrl+Shift+Z)';
+      ({ undoButton, redoButton } = createHistoryActions());
       actions.prepend(undoButton, redoButton);
       actions.append(sysmlButton('프로젝트 열기', () => navigate('projects')));
     }
@@ -201,6 +211,34 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
       void currentStore.setLastProject(id, nextProject.revision > 0 && !nextProject.isDraft);
     } catch (error) {
       if (store === currentStore) statusMessage = error.message;
+    } finally {
+      if (store === currentStore) {
+        switching = false;
+        render();
+      }
+    }
+  }
+
+  async function deleteProject(item) {
+    if (!store || switching || pendingSave || projectListLoading) return;
+    if (!window.confirm(`‘${item.title}’ 프로젝트와 포함된 모든 모델, 분석 및 이 브라우저의 초안을 영구 삭제할까요?`)) return;
+    const currentStore = store;
+    switching = true;
+    projectListError = '';
+    render();
+    try {
+      await currentStore.removeProject(item);
+      if (store !== currentStore) return;
+      records = records.filter(record => record.id !== item.id);
+      if (project()?.id === item.id) {
+        history = null;
+        remoteStamp = '';
+        conflictDraft = null;
+        focusedInput = null;
+        statusMessage = '';
+      }
+    } catch (error) {
+      if (store === currentStore) projectListError = error.message;
     } finally {
       if (store === currentStore) {
         switching = false;
@@ -413,6 +451,18 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
     } });
   }
 
+  function showRbdModelDialog(existing) {
+    openDialog('RBD 모델 편집', existing.name, null, name => {
+      edit(draft => { draft.workspaceData.rbdDiagrams.find(item => item.id === existing.id).name = name; });
+    }, { onDelete: () => {
+      if (!window.confirm(`‘${existing.name}’ RBD 다이어그램을 삭제할까요?`)) return false;
+      return edit(draft => {
+        draft.workspaceData.rbdDiagrams = draft.workspaceData.rbdDiagrams.filter(item => item.id !== existing.id);
+        return true;
+      }) === true;
+    } });
+  }
+
   function removeModel(id = model()?.id) {
     const target = project()?.models.find(item => item.id === id);
     if (switching || !target || !window.confirm(`‘${target.name}’ 모델과 다이어그램을 삭제할까요?`)) return false;
@@ -462,19 +512,18 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
     }
   }
 
-  function undo() {
-    if (!switching && history?.undo()) {
-      writeDraft();
-      render();
-    }
+  function restoreHistory(direction) {
+    const canRestore = direction === 'undo' ? history?.canUndo : history?.canRedo;
+    if (switching || !canRestore || !beforeHistoryRestore() || (activeModule() === 'requirements' && !req.flushPending())) return;
+    if (!history[direction]()) return;
+    writeDraft();
+    render();
+    onHistoryRestore();
   }
 
-  function redo() {
-    if (!switching && history?.redo()) {
-      writeDraft();
-      render();
-    }
-  }
+  function undo() { restoreHistory('undo'); }
+
+  function redo() { restoreHistory('redo'); }
 
   function render() {
     const current = project();
@@ -501,8 +550,10 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
     saveStatus.textContent = statusMessage || (pendingSave ? '저장 중…' : current && (dirty() ? '미저장' : '저장 완료'));
     saveStatus.hidden = !saveStatus.textContent;
     saveButton.title = status ? `전체 프로젝트 저장 (Ctrl+S) · ${status}` : '전체 프로젝트 저장 (Ctrl+S)';
-    editorBar.undoButton.disabled = switching || !history?.canUndo;
-    editorBar.redoButton.disabled = switching || !history?.canRedo;
+    for (const { undoButton, redoButton } of [editorBar, ftaBar, reqBar, pageHistoryActions]) {
+      undoButton.disabled = switching || !history?.canUndo;
+      redoButton.disabled = switching || !history?.canRedo;
+    }
     newModelLink.disabled = switching || !store;
     empty.hidden = Boolean(currentModel);
     editor.element.hidden = !currentModel;
@@ -512,12 +563,9 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
     emptyAction.disabled = switching || !store;
     if (currentModule === 'sysml' || !currentModel) editor.render(currentModel);
 
-    ftaBar.undoButton.disabled = editorBar.undoButton.disabled;
-    ftaBar.redoButton.disabled = editorBar.redoButton.disabled;
-    reqBar.undoButton.disabled = editorBar.undoButton.disabled;
-    reqBar.redoButton.disabled = editorBar.redoButton.disabled;
     req.render(current, switching || !store, currentModule === 'requirements');
     fta.render(current, switching, currentModule === 'safety-fta');
+    rbd.render(current, switching, currentModule === 'safety-rbd', history?.canUndo, history?.canRedo);
     const navigationStamp = JSON.stringify([current?.id, current?.activeModelId, currentModule, current?.models.map(m => [m.id, m.name, m.kind, m.nodes.map(n => [n.id,n.name,n.type,n.parentId,n.x === null]), m.connectors])]);
     if (modelNavigationStamp !== navigationStamp) {
       modelNavigationStamp = navigationStamp;
@@ -571,7 +619,7 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
 
     const summaries = records.filter((item) => item.id !== current?.id);
     if (current) summaries.unshift({ id: current.id, title: current.title, revision: current.revision, isDraft: current.revision === 0 });
-    const listStamp = JSON.stringify([summaries, switching, Boolean(pendingSave)]);
+    const listStamp = JSON.stringify([summaries, switching, Boolean(pendingSave), projectListLoading]);
     if (projectListStamp !== listStamp) {
       projectListStamp = listStamp;
       projectList.replaceChildren();
@@ -585,12 +633,18 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
         const button = sysmlButton('열기', () => void openProject(item.id));
         button.disabled = switching || Boolean(pendingSave);
         button.setAttribute('aria-label', `${item.title} 열기`);
-        row.append(createSysmlIcon('model'), details, button);
+        const remove = sysmlButton('삭제', () => void deleteProject(item), { className: 'sysml-delete' });
+        remove.disabled = switching || Boolean(pendingSave) || projectListLoading;
+        remove.setAttribute('aria-label', `${item.title} 삭제`);
+        const actions = sysmlElement('div', 'sysml-actions');
+        actions.append(button, remove);
+        row.append(createSysmlIcon('model'), details, actions);
         projectList.append(row);
       }
     }
     projectPlaceholder.textContent = projectListError || (projectListLoading ? '프로젝트 목록을 불러오는 중…' : (summaries.length ? '' : '프로젝트를 만들거나 프로젝트 JSON 파일을 여세요.'));
     projectPlaceholder.hidden = !projectPlaceholder.textContent;
+    refreshProjectList.disabled = switching || projectListLoading || Boolean(pendingSave);
   }
 
   function start(client, userId) {
@@ -607,11 +661,56 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
   });
 
   return {
-    navigation, projects, sysml, start, fta, req,
+    navigation, projects, sysml, start, fta, rbd, req, historyActions, activateModel,
     projectData() {
       const id = project()?.id;
       if (!id) return null;
       return {
+        projectId: id,
+        relatedModels() {
+          const current = project();
+          if (current?.id !== id) return [];
+          return [
+            ['requirements', current.requirements.models],
+            ['safety-fta', current.diagrams],
+            ['safety-rbd', current.workspaceData.rbdDiagrams],
+            ['safety-markov', current.workspaceData.markov]
+          ].flatMap(([kind, records]) => (records ?? []).map(record => ({
+            id: JSON.stringify([kind, record.id]), modelId: record.id, kind, name: record.title ?? record.name
+          })));
+        },
+        deriveFmeaRows(modelId, rows) {
+          if (project()?.id !== id) return null;
+          const target = { fmea: rows };
+          SysmlModel.deriveFmeaWorksheet(project(), modelId, target);
+          return target.fmea;
+        },
+        failureRateInput(reference) {
+          if (project()?.id !== id || !reference) return null;
+          const model = SysmlModel.getModel(project(), reference.modelId);
+          const mode = model?.nodes.find(node => node.id === reference.nodeId);
+          if (mode?.type !== 'failure') return null;
+          const owner = model.nodes.find(node => node.id === mode.parentId);
+          if (!SysmlModel.ownsFailureDistribution(owner)) return null;
+          return {
+            component: JSON.stringify([model.id, owner.id]),
+            name: model.name + ' / ' + owner.name,
+            fit: SysmlModel.predictedFailureFit(owner),
+            percent: mode.failurePercent,
+            modeFit: SysmlModel.failureModeFit(model, mode),
+            source: owner.failureRateSource === 'handbook'
+              ? ['IEC 61709', owner.handbookSettings?.missionProfile].filter(Boolean).join(' / ')
+              : 'SysML 입력 FIT'
+          };
+        },
+        safetyAssessmentScopes() {
+          const current = project();
+          if (current?.id !== id) return [];
+          const names = new Map(current.requirements.models.map(model => [model.id, model.title]));
+          return current.requirements.entities.filter(entity => entity.domain === 'safety' &&
+            (entity.kind === 'goal' || entity.kind === 'requirement'))
+            .map(entity => [entity.id, names.get(entity.modelId) + ' / ' + entity.title]);
+        },
         systemElement(modelId, nodeId, projectId = id) {
           if (project()?.id !== id || projectId !== id) return null;
           return SysmlModel.getModel(project(), modelId)?.nodes.find(node => node.id === nodeId && node.type === 'element');
@@ -620,8 +719,12 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
           if (project()?.id !== id) return [];
           return project().models.flatMap(model => model.nodes.filter(SysmlModel.isFailureNode).map(node => ({
             type: node.type === 'failure' ? 'Failure mode' : 'Malfunction',
-            name: node.name, description: node.text, source: 'SysML / ' + model.name + ' / ' + node.id
+            name: node.name, description: node.text, source: 'SysML / ' + model.name + ' / ' + node.id,
+            sysmlSource: { modelId: model.id, nodeId: node.id }
           })));
+        },
+        reviewFmeaSources(rows) {
+          return project()?.id === id ? SysmlModel.reviewFmeaSources(project(), rows) : [];
         },
         guidewords: {
           read() {
@@ -633,7 +736,12 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
             };
           },
           rows: modelId => project()?.id === id ? SysmlModel.guidewordRows(project(), modelId) : [],
-          create: modelId => project()?.id === id && edit(draft => SysmlModel.createGuidewordWorksheet(draft, modelId)),
+          create: (modelId, title) => project()?.id === id && edit(draft => SysmlModel.createGuidewordWorksheet(draft, modelId, title)),
+          remove: sheetId => project()?.id === id && edit(draft => {
+            draft.workspaceData.guidewordWorksheets = draft.workspaceData.guidewordWorksheets
+              .filter(sheet => (sheet.id ?? sheet.modelId) !== sheetId);
+            return true;
+          }),
           setExcludePorts: (modelId, exclude) => project()?.id === id &&
             edit(draft => SysmlModel.setGuidewordPortExclusion(draft, modelId, exclude)),
           addFailure: (modelId, targetId, details) => project()?.id === id &&
@@ -682,18 +790,20 @@ function createSysmlWorkspace({ navigate, mount, activeModule }) {
     handleKey(event) {
       const key = event.key.toLowerCase();
       const command = (event.ctrlKey || event.metaKey) && !event.altKey;
+      const active = activeModule();
+      const input = event.target.closest('input, textarea, select, [contenteditable], [role="textbox"]');
       if (dialog.open) return false;
       if (command && key === 's' && project()) {
         if (event.target.matches?.('input, textarea')) event.target.blur();
         void save();
         return true;
       }
-      if (!['sysml', 'requirements'].includes(activeModule())) return false;
-      if (activeModule() === 'sysml') {
-        if (key === 'delete' && !event.target.closest('input, textarea, select, [contenteditable]')) return editor.deleteSelection();
+      if (active === 'sysml') {
+        if (key === 'delete' && !input && !command && !event.altKey) return editor.deleteSelection();
         if (key === 'escape' && editor.cancel()) return true;
       }
-      if (!command || !['z', 'y'].includes(key) || event.target.closest('input, textarea, select, [contenteditable]')) return false;
+      if ((!hasPageHistory() && !['sysml', 'requirements', 'safety-fta', 'safety-rbd'].includes(active)) ||
+          !command || !['z', 'y'].includes(key) || input) return false;
       if (key === 'y' || event.shiftKey) redo();
       else undo();
       return true;

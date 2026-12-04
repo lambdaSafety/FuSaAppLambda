@@ -57,3 +57,39 @@ test('legacy FTA and project placeholder names get descriptive labels', () => {
   assert.equal(normalized.diagrams[0].name, 'FTA 1');
   assert.equal(normalized.diagrams[0].nodes[0].name, '최상위 이벤트');
 });
+
+test('project deletion protects newer revisions and clears only the selected project drafts', async () => {
+  const localStorage = Object.create(null);
+  Object.defineProperties(localStorage, {
+    getItem: { value: key => localStorage[key] ?? null },
+    setItem: { value: (key, value) => { localStorage[key] = value; } },
+    removeItem: { value: key => { delete localStorage[key]; } }
+  });
+  const filters = [];
+  let deleted = null;
+  const query = {
+    delete() { return this; },
+    eq(key, value) { filters.push([key, value]); return this; },
+    select() { return this; },
+    async maybeSingle() { return { data: deleted }; }
+  };
+  const runtime = vm.createContext({ SysmlModel, localStorage });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../docs/sysml-projects.js'), 'utf8'), runtime);
+  const store = runtime.createSysmlProjectStore({ from: () => query }, 'owner');
+  const project = { ...store.create('Saved'), revision: 3 };
+  const other = store.create('Other project');
+  store.writeDraft(project);
+  store.writeDraft(other);
+  await store.setLastProject(project.id, false);
+  await assert.rejects(store.removeProject(project), /변경되었거나/);
+  assert.ok(store.getDraft(project.id));
+  assert.deepEqual(filters, [['owner_id', 'owner'], ['id', project.id], ['revision', 3]]);
+  deleted = { id: project.id };
+  await store.removeProject(project);
+  assert.equal(store.getDraft(project.id), null);
+  assert.equal(localStorage.getItem('fusa-sysml:owner:last'), null);
+  assert.ok(store.getDraft(other.id));
+  await store.removeProject(other);
+  assert.equal(store.getDraft(other.id), null);
+  assert.equal(filters.length, 6);
+});

@@ -87,68 +87,135 @@ function resizeWorksheetColumns(table, storageKey, defaults, frozenCount = 0) {
   layout();
 }
 
-function enableWorksheetCellNavigation(table) {
+const worksheetNavigationHelp = '방향키로 셀 이동 · Enter, F2 또는 더블클릭으로 편집 · Esc로 셀 선택 복귀';
+
+function clearWorksheetCellInputs(selection) {
+  for (const row of selection) {
+    for (const cell of row) {
+      const control = cell.querySelector('[data-worksheet-clearable]:enabled:not([readonly])');
+      if (control?.value) {
+        control.value = '';
+        control.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    }
+  }
+}
+
+function enableWorksheetCellNavigation(table, { range = false, clear = clearWorksheetCellInputs, openRowMenu } = {}) {
   const body = table.tBodies[0];
-  let selected;
+  const viewport = table.parentElement;
+  const selectionClass = range ? 'range-selected' : 'worksheet-cell-selected';
+  let anchor, selected;
   table.tabIndex = 0;
 
-  function select(cell) {
-    if (!cell || cell.colSpan !== 1) return;
-    selected?.classList.remove('worksheet-cell-selected');
+  function isCell(cell) {
+    return cell?.tagName === 'TD' && cell.colSpan === 1 && body.contains(cell);
+  }
+
+  function selection() {
+    if (!isCell(anchor) || !isCell(selected)) return [];
+    const top = Math.min(anchor.parentElement.sectionRowIndex, selected.parentElement.sectionRowIndex);
+    const bottom = Math.max(anchor.parentElement.sectionRowIndex, selected.parentElement.sectionRowIndex);
+    const left = Math.min(anchor.cellIndex, selected.cellIndex);
+    const right = Math.max(anchor.cellIndex, selected.cellIndex);
+    const cells = [];
+    for (let index = top; index <= bottom; index++) {
+      cells.push(Array.from(body.rows[index].cells).slice(left, right + 1));
+    }
+    return cells;
+  }
+
+  function select(cell, extend = false) {
+    if (!isCell(cell)) return;
+    for (const row of selection()) {
+      for (const item of row) item.classList.remove(selectionClass);
+    }
+    if (!extend || !isCell(anchor)) anchor = cell;
     selected = cell;
-    selected.classList.add('worksheet-cell-selected');
+    for (const row of selection()) {
+      for (const item of row) item.classList.add(selectionClass);
+    }
+  }
+
+  function focusCell(cell, extend = false) {
+    table.focus({ preventScroll: true });
+    select(cell, extend);
+  }
+
+  function eventCell(event) {
+    return event.target.closest('td');
   }
 
   function edit(cell) {
-    const control = cell?.querySelector('input, textarea, select, summary, button:enabled');
+    const control = cell.querySelector('input:enabled:not([readonly]):not([type="hidden"]), textarea:enabled:not([readonly]), select:enabled, summary, button:enabled');
     control?.focus();
-    if (control?.tagName === 'SELECT') {
-      try { control.showPicker?.(); } catch { /* The focused select also supports keyboard input. */ }
+    if (control?.matches('select, input[type="date"]')) {
+      try { control.showPicker?.(); } catch { /* The focused control also supports keyboard input. */ }
     }
   }
 
   table.addEventListener('focus', () => {
-    if (!selected) select(body.rows[0]?.cells[0]);
+    if (!isCell(selected)) select(Array.from(body.rows[0]?.cells ?? []).find(isCell));
   });
-  body.addEventListener('focusin', event => select(event.target.closest('td')));
+  body.addEventListener('focusin', event => select(eventCell(event)));
   body.addEventListener('mousedown', event => {
-    const cell = event.target.closest('td');
-    if (!cell || event.button !== 0 || event.target === document.activeElement ||
-        event.target.closest('button, summary, select, input[type="checkbox"]')) return;
+    const cell = eventCell(event);
+    const target = event.target;
+    if (!isCell(cell) || event.button !== 0 || target === document.activeElement ||
+        target.closest('button, summary, label, input[type="checkbox"]')) return;
+    if (target.matches('select, input[type="date"]') && event.clientX >= target.getBoundingClientRect().right - 24) return;
     event.preventDefault();
-    table.focus({ preventScroll: true });
-    select(cell);
+    focusCell(cell, range && event.shiftKey);
+  });
+  if (range) body.addEventListener('mouseover', event => {
+    if (document.activeElement === table && event.buttons === 1) select(eventCell(event), true);
   });
   body.addEventListener('dblclick', event => {
-    if (event.target.closest('button, summary, select, input[type="checkbox"]')) return;
-    edit(event.target.closest('td'));
+    const cell = eventCell(event);
+    if (isCell(cell) && !event.target.closest('button, summary, label, input[type="checkbox"]')) edit(cell);
   });
   table.addEventListener('keydown', event => {
-    if (event.isComposing) return;
+    if (event.isComposing || event.keyCode === 229 || !isCell(selected)) return;
+    const modified = event.ctrlKey || event.metaKey || event.altKey;
+    if (openRowMenu && !modified && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
+      if (event.target !== table && !body.contains(event.target)) return;
+      event.preventDefault();
+      const rect = selected.getBoundingClientRect();
+      openRowMenu(selected, rect.left, rect.bottom);
+      return;
+    }
     if (event.target !== table) {
-      if (event.key === 'Escape' && body.contains(event.target)) {
+      const finishText = event.key === 'Enter' && !modified && !event.shiftKey && event.target.tagName === 'TEXTAREA';
+      if ((event.key === 'Escape' || finishText) && body.contains(event.target)) {
         event.preventDefault();
-        table.focus({ preventScroll: true });
+        focusCell(selected);
       }
       return;
     }
-    if (!selected) select(body.rows[0]?.cells[0]);
-    if (!selected) return;
-    if (event.key === 'Enter') {
+    if (modified) return;
+    if (event.key === 'Enter' || event.key === 'F2') {
       event.preventDefault();
       edit(selected);
       return;
     }
+    if (event.key === 'Delete' || event.key === 'Backspace') {
+      event.preventDefault();
+      clear(selection());
+      return;
+    }
     const move = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[event.key];
-    if (!Array.isArray(move) || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (!Array.isArray(move)) return;
     const row = body.rows[selected.parentElement.sectionRowIndex + move[0]];
     const cell = row?.cells[selected.cellIndex + move[1]];
     event.preventDefault();
-    if (cell) {
-      select(cell);
-      cell.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    }
+    if (!isCell(cell)) return;
+    select(cell, range && event.shiftKey);
+    const left = viewport.scrollLeft;
+    cell.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (getComputedStyle(cell).position === 'sticky') viewport.scrollLeft = left;
   });
+
+  return { focusCell, selectCell: select, selection, get activeCell() { return isCell(selected) ? selected : null; } };
 }
 
 const fmeaItemDragType = 'application/x-fmea-item';

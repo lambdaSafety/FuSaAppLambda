@@ -1,5 +1,5 @@
 const riskTables = {};
-function riskPage(id) {
+function riskPage(id, savedValues, onChange) {
   const spec = riskTables[id];
   const root = document.createElement('section');
   root.className = 'risk-assessment';
@@ -14,7 +14,8 @@ function riskPage(id) {
   const selects = spec.axes.map(([label, options], i) => {
     const field = element('label', label), select = element('select');
     options.forEach(([code, meaning]) => select.add(new Option(code + ' · ' + meaning, code)));
-    select.value = spec.initial[i];
+    const saved = savedValues?.[i];
+    select.value = options.some(([code]) => code === saved) ? saved : spec.initial[i];
     field.append(select); controls.append(field);
     return select;
   });
@@ -49,7 +50,15 @@ function riskPage(id) {
     body.rows[row].cells[1+columns.indexOf(values.at(-1))].classList.add('risk-selected');
     result.textContent = values.join(' · ') + ' → ' + spec.grade(values);
   }
-  controls.addEventListener('change',update); update();
+  controls.addEventListener('change', () => {
+    if (onChange && !onChange(selects.map(select => select.value))) {
+      selects.forEach((select, i) => { select.value = savedValues?.[i] ?? spec.initial[i]; });
+    } else {
+      savedValues = selects.map(select => select.value);
+    }
+    update();
+  });
+  update();
   root.append(element('p',spec.note));
   for (const extra of spec.extra || []) table(...extra);
   const sources = element('p'); sources.append('근거 자료　');

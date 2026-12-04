@@ -13,6 +13,7 @@
 
 # /*.md: 루트(최상위) 폴더의 모든 .md 파일만 제외 (docs/, tests/ 등 하위 폴더의 .md는 유지)
 /*.md
+!/SYSTEM_SPECIFICATION.md
 
 # 예외 허용 예시: README.md는 GitHub에 남기려면 아래 주석 해제
 # !README.md

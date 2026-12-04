@@ -62,3 +62,28 @@ test('projects retain Error ratings and named measure collections alongside lega
   assert.equal(saved.measures[2].occurrence, undefined);
   assert.equal(saved.measures[0].detection, undefined);
 });
+
+test('collection imports reuse stable SysML references after a rename and retain a recognized legacy row', () => {
+  const project = sysml.createProject();
+  const source = { modelId: 'm-1', nodeId: 'f-1' };
+  const existing = { id: 'event', type: 'Failure mode', name: 'Reviewed failure', severity: 9, source: 'SysML / Old name / f-1' };
+  const first = { type: 'Failure mode', name: 'New source name', source: 'SysML / Changed name / f-1', sysmlSource: source };
+  const data = sysml.normalizeCollections({ events: [existing] });
+  assert.deepEqual(sysml.importCollectionFailures(data, [first]), { added: 0, linked: 1, ambiguous: 0 });
+  project.workspaceData.collections = data;
+  const restored = sysml.normalizeProject(JSON.parse(JSON.stringify(project))).workspaceData.collections;
+  assert.deepEqual(restored.events[0].sysmlSource, source);
+  assert.equal(restored.events[0].id, existing.id);
+  assert.equal(restored.events[0].name, existing.name);
+  assert.equal(restored.events[0].severity, 9);
+  assert.equal(restored.events[0].source, existing.source);
+  assert.deepEqual(sysml.importCollectionFailures(restored, [first]), { added: 0, linked: 0, ambiguous: 0 });
+
+  const another = { ...first, source: 'SysML / Another model / f-1', sysmlSource: { modelId: 'm-2', nodeId: 'f-1' } };
+  assert.deepEqual(sysml.importCollectionFailures(restored, [first, another]), { added: 1, linked: 0, ambiguous: 0 });
+  const ambiguous = sysml.normalizeCollections({ events: [existing] });
+  assert.deepEqual(sysml.importCollectionFailures(ambiguous, [first, another]), { added: 0, linked: 0, ambiguous: 2 });
+  const exact = sysml.normalizeCollections({ events: [{ ...existing, source: another.source }] });
+  assert.deepEqual(sysml.importCollectionFailures(exact, [first, another]), { added: 1, linked: 1, ambiguous: 0 });
+  assert.deepEqual(exact.events[0].sysmlSource, another.sysmlSource);
+});

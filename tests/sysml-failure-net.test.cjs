@@ -2,6 +2,30 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const sysml = require('../docs/sysml-model.js');
 
+test('named FMEAs preserve separate rows and linked model identities through project history and JSON', () => {
+  const project = sysml.createProject();
+  const model = sysml.addModel(project, 'System');
+  sysml.addNode(model, 'element');
+  const first = { id: 'first', kind: 'fmea', name: 'Hardware', modelId: model.id, relatedId: 'second', rows: [] };
+  const second = { id: 'second', kind: 'fmea', name: 'Software', rows: [] };
+  project.workspaceData.analysisModels = [first, second];
+  project.workspaceData.fmea = [{ failure: 'Existing manual record' }];
+  const history = sysml.createHistory(project);
+  history.apply(draft => {
+    const record = draft.workspaceData.analysisModels[0];
+    const target = { fmea: record.rows };
+    sysml.deriveFmeaWorksheet(draft, model.id, target);
+    record.rows = target.fmea;
+  });
+  const restored = sysml.normalizeProject(JSON.parse(JSON.stringify(history.value)));
+  assert.equal(restored.workspaceData.analysisModels[0].relatedId, second.id);
+  assert.equal(restored.workspaceData.analysisModels[0].rows.length, 1);
+  assert.deepEqual(restored.workspaceData.analysisModels[1].rows, []);
+  assert.deepEqual(restored.workspaceData.fmea, project.workspaceData.fmea);
+  history.undo();
+  assert.deepEqual(history.value.workspaceData.analysisModels[0].rows, []);
+});
+
 test('Failure Net follows directed dependencies through failure modes and malfunctions', () => {
   const project = sysml.createProject();
   const model = sysml.addModel(project, 'System');
@@ -70,4 +94,64 @@ test('FMEA derivation appends model rows and preserves existing assessments on r
   assert.equal(restored.workspaceData.fmea[2].s, 8);
   assert.equal(restored.workspaceData.fmea[2].prevention, 'Manual prevention');
   assert.equal(restored.workspaceData.fmea.length, 4);
+});
+
+test('FMEA reports source edits and deletion while preserving overrides and legacy assessments', () => {
+  const project = sysml.createProject();
+  const model = sysml.addModel(project, 'Cooling system');
+  const pump = sysml.addNode(model, 'element');
+  pump.name = 'Pump';
+  const failure = sysml.addNode(model, 'failure', pump.id);
+  failure.name = 'Stopped';
+  sysml.deriveFmeaWorksheet(project, model.id);
+  const restored = sysml.normalizeProject(JSON.parse(JSON.stringify(project)));
+  const live = sysml.getModel(restored);
+  const [row] = restored.workspaceData.fmea;
+  row.failure = 'Reviewed wording';
+  row.s = 8;
+  row.detection = 'Test action';
+  assert.deepEqual(sysml.reviewFmeaSources(restored, [row]), []);
+
+  live.nodes[0].name = 'Updated pump';
+  live.nodes[1].name = 'No flow';
+  const [finding] = sysml.reviewFmeaSources(restored, [row]);
+  assert.deepEqual(finding.changes, [
+    { key: 'element', before: 'Pump', after: 'Updated pump', worksheet: 'Pump', keep: false },
+    { key: 'failure', before: 'Stopped', after: 'No flow', worksheet: 'Reviewed wording', keep: true }
+  ]);
+  const legacy = { ...row };
+  delete legacy.sysmlBaseline;
+  const [legacyFinding] = sysml.reviewFmeaSources(restored, [legacy]);
+  assert.equal(legacyFinding.legacy, true);
+  assert.ok(legacyFinding.changes.every(change => change.keep));
+
+  Object.assign(row, finding.update);
+  assert.equal(row.element, 'Updated pump');
+  assert.equal(row.failure, 'Reviewed wording');
+  assert.equal(row.s, 8);
+  assert.equal(row.detection, 'Test action');
+  assert.deepEqual(sysml.reviewFmeaSources(restored, [row]), []);
+  sysml.removeItem(live, failure.id);
+  assert.deepEqual(sysml.reviewFmeaSources(restored, [row]), [{ index: 0, missing: true }]);
+});
+
+test('FMEA reports changes to containment and dependencies even when the displayed names match', () => {
+  const project = sysml.createProject();
+  const model = sysml.addModel(project, 'System');
+  const [first, second] = [sysml.addNode(model, 'element'), sysml.addNode(model, 'element')];
+  first.name = second.name = 'Same element';
+  const focus = sysml.addNode(model, 'failure', first.id);
+  const [firstCause, secondCause] = [sysml.addNode(model, 'failure'), sysml.addNode(model, 'failure')];
+  firstCause.name = secondCause.name = 'Same failure';
+  const dependency = sysml.connect(model, firstCause.id, focus.id, null, 'dependency');
+  sysml.deriveFmeaWorksheet(project, model.id);
+  const row = project.workspaceData.fmea.find(row => row.sysmlSource.nodeId === focus.id);
+
+  sysml.setParent(model, focus.id, second.id);
+  sysml.removeItem(model, dependency.id);
+  sysml.connect(model, secondCause.id, focus.id, null, 'dependency');
+  const [finding] = sysml.reviewFmeaSources(project, [row]);
+  assert.deepEqual(finding.changes, []);
+  assert.deepEqual(finding.topology, ['owners', 'causes']);
+  assert.deepEqual(finding.update.sysmlTopology, { owners: [second.id], causes: [secondCause.id], effects: [] });
 });

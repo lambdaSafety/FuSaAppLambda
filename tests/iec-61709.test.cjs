@@ -22,6 +22,7 @@ test('IEC 61709 factors match selected values in Tables 38, 40, 43 and 46', () =
   for (const model of handbook.models) {
     const result = handbook.calculate(model.id, {
       ...conditions, deltaTheta: model.Theta_ref - conditions.Theta_ambient,
+      Theta_max: Math.max(conditions.Theta_max, model.Theta_ref),
       U_op: model.voltage ? conditions.U_rat * model.voltage[0] : 0,
       voltageRatio: 1
     });
@@ -30,6 +31,32 @@ test('IEC 61709 factors match selected values in Tables 38, 40, 43 and 46', () =
   assert.throws(() => handbook.calculate('ceramic', { ...conditions, U_op: 101 }), /전압/);
   assert.throws(() => handbook.calculate('metal-film', { ...conditions, deltaTheta: 90 }), /온도/);
   assert.throws(() => handbook.calculate('metal-film', { ...conditions, amount: 1.5 }), /정수/);
+});
+
+test('IEC 61709 §7 transistor and diode factors match Tables 21, 23 and 24', () => {
+  const transistor = handbook.calculate('bipolar-universal', { ...conditions, U_op: 80, deltaTheta: 30 });
+  assert.ok(Math.abs(transistor.pi_U - 1.26) < 0.01);
+  assert.ok(Math.abs(transistor.pi_T - 1.8) < 0.05);
+  assert.equal(transistor.Theta_op, 70);
+  const diode = handbook.calculate('schottky-diode', { ...conditions, deltaTheta: 30 });
+  assert.ok(Math.abs(diode.pi_T - 1.9) < 0.06);
+  assert.equal(diode.pi_U, 1);
+  assert.ok(!Object.hasOwn(diode.inputs, 'U_op'));
+  assert.throws(() => handbook.calculate('gaas-high', conditions), /온도/);
+});
+
+test('IEC 61709 Table 43 takes priority for listed resistor temperatures', () => {
+  for (const [model, temperature, expected] of [
+    ['metal-film', 25, 0.49], ['metal-film', 20, 0.49], ['metal-film', 80, 1.8],
+    ['wire-wound', 25, 0.25], ['wire-wound', 125, 2.6]
+  ]) {
+    const result = handbook.calculate(model, { ...conditions, Theta_ambient: temperature, deltaTheta: 0 });
+    assert.equal(result.pi_T, expected);
+    assert.equal(result.pi_T_source, '표 43');
+  }
+  const between = handbook.calculate('metal-film', { ...conditions, Theta_ambient: 56, deltaTheta: 0 });
+  assert.equal(between.pi_T_source, '식 (6)');
+  assert.ok(between.pi_T > 1);
 });
 
 test('the English catalogue covers clauses 6–20 and lamps use the supported Table 61 bins', () => {
@@ -62,7 +89,8 @@ test('handbook FIT survives project serialization and flows through failure mode
   const tree = { nodes: [], connectors: [] };
   sysml.addFaultTreeSource(tree, restored, restored.nodes[0], 0, 0);
   assert.equal(tree.nodes[0].failureRate, 200 * 1e-9);
-  assert.equal(tree.nodes[2].failureRate, 50 * 1e-9);
+  assert.equal(tree.nodes[1].failureRate, 50 * 1e-9);
+  assert.deepEqual(tree.connectors, [{ sourceId: tree.nodes[1].id, targetId: tree.nodes[0].id }]);
   delete restored.nodes[0].failureRateSource;
   assert.equal(sysml.predictedFailureFit(restored.nodes[0]), 7);
 });

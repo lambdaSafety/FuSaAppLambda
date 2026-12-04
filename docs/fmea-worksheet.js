@@ -34,13 +34,25 @@ function calculateFmeaRow(row) {
   row.apChange = row.ap && row.apAfter ? row.ap + ' → ' + row.apAfter : '';
 }
 
-function createFmeaWorksheet(userId, projectData, { derived } = {}) {
+function identifyFmeaRows(rows) {
+  const seen = new Set();
+  return rows.map(row => {
+    const id = typeof row.id === 'string' && row.id && !seen.has(row.id) ? row.id : SysmlModel.newId();
+    seen.add(id);
+    return id === row.id ? row : { ...row, id };
+  });
+}
+
+function createFmeaWorksheet(userId, projectData, { derived, allowLegacyImport = true } = {}) {
   const storageKey = 'weblambda.fmea.v1.' + userId;
   const panel = document.createElement('section');
   panel.className = 'fmea-panel';
   const add = document.createElement('button');
   add.type = 'button';
   add.textContent = '행 추가';
+  const legacyImport = document.createElement('button');
+  legacyImport.type = 'button';
+  legacyImport.textContent = '브라우저의 이전 FMEA 가져오기';
   const status = document.createElement('p');
   status.setAttribute('role', 'status');
   status.textContent = derived
@@ -48,6 +60,10 @@ function createFmeaWorksheet(userId, projectData, { derived } = {}) {
     : '입력 내용은 Supabase 저장 시 프로젝트와 함께 저장됩니다.';
   const viewport = document.createElement('div');
   viewport.className = 'fmea-scroll';
+  const sourceReview = document.createElement('details');
+  const sourceSummary = document.createElement('summary');
+  const sourceList = document.createElement('ul');
+  sourceReview.append(sourceSummary, sourceList);
   const table = document.createElement('table');
   table.setAttribute('aria-label', 'FMEA 워크시트');
   const head = table.createTHead().insertRow();
@@ -64,26 +80,43 @@ function createFmeaWorksheet(userId, projectData, { derived } = {}) {
       { structure: '냉각 시스템', element: '온도 센서', function: '장치 온도를 측정한다', failure: '온도를 낮게 출력', effect: '팬 작동 지연', cause: '센서 특성 편차', prevention: '센서 공차 검토', detection: '기준 온도와 비교 시험', s: 5, o: 2, d: 3 }
     ];
   }
+  function copyRows(stored) {
+    if (!Array.isArray(stored) || stored.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
+      throw new Error('FMEA 행 형식이 올바르지 않습니다.');
+    }
+    return structuredClone(stored);
+  }
+  function readLegacyRows() {
+    if (!allowLegacyImport) return [];
+    try {
+      return copyRows(JSON.parse(localStorage.getItem(storageKey)) ?? []);
+    } catch {
+      return [];
+    }
+  }
+  function updateLegacyImport() {
+    legacyImport.hidden = !canSave || rows.length > 0 || !readLegacyRows().length;
+  }
   let rows = [];
   let canSave = true;
   try {
-    const saved = projectData.read('fmea');
-    const legacy = saved === undefined ? localStorage.getItem(storageKey) : null;
-    const stored = saved ?? (legacy === null ? exampleRows() : JSON.parse(legacy));
-    if (saved === undefined && legacy === null) status.textContent = '예시 2행입니다. S·O·D를 입력하면 AP가 자동 계산됩니다.';
-    if (!Array.isArray(stored) || stored.some(row => !row || typeof row !== 'object')) throw Error();
-    rows = structuredClone(stored);
+    rows = copyRows(projectData.read('fmea') ?? []);
+    if (!rows.length && !derived) status.textContent = '행을 추가하거나 SysML 모델에서 FMEA를 도출하세요.';
   } catch {
     canSave = false;
     status.textContent = '기존 데이터를 읽을 수 없습니다. 이 화면의 변경은 임시로만 유지됩니다.';
   }
-  function save() {
-    if (!canSave) return;
-    if (projectData.write('fmea', rows)) {
+  function save(value = rows) {
+    if (!canSave) return true;
+    const identified = identifyFmeaRows(value);
+    if (projectData.write('fmea', identified)) {
+      value.forEach((row, index) => { row.id = identified[index].id; });
       status.textContent = '프로젝트 초안에 반영됐습니다.';
-    } else {
-      status.textContent = '프로젝트 초안에 반영하지 못했습니다.';
+      if (value === rows && sourceReview.open) renderSourceReview();
+      return true;
     }
+    status.textContent = '프로젝트 초안에 반영하지 못했습니다.';
+    return false;
   }
   function refreshCalculated(tr, row) {
     calculateFmeaRow(row);
@@ -118,38 +151,17 @@ function createFmeaWorksheet(userId, projectData, { derived } = {}) {
     return tr;
   }
   rows.forEach(appendRow);
+  viewport.append(table);
+  const navigation = enableWorksheetCellNavigation(table, { range: true, clear: clearCells, openRowMenu: showRowMenu });
   add.addEventListener('click', () => {
     const row = {};
     rows.push(row);
-    selectCell(appendRow(row).cells[0]);
+    navigation.focusCell(appendRow(row).cells[0]);
     save();
+    updateLegacyImport();
   });
   const help = document.createElement('p');
-  help.textContent = '방향키로 셀 이동 · 드래그로 범위 선택 · Ctrl+C / Ctrl+V · 더블클릭 또는 Enter로 편집 · 우클릭으로 행 삭제 · 열 제목 경계를 드래그해 너비 조절';
-  table.tabIndex = 0;
-  let anchor, end;
-  table.addEventListener('focus', () => {
-    const first = body.rows[0]?.cells[0];
-    if (!end && first) select(first, first);
-  });
-  function select(from, to) {
-    anchor = from;
-    end = to;
-    for (const row of body.rows) {
-      for (const cell of row.cells) {
-        cell.classList.toggle('range-selected',
-          between(row.sectionRowIndex, from.parentElement.sectionRowIndex, to.parentElement.sectionRowIndex) &&
-          between(cell.cellIndex, from.cellIndex, to.cellIndex));
-      }
-    }
-  }
-  function between(value, a, b) {
-    return value >= Math.min(a, b) && value <= Math.max(a, b);
-  }
-  function selectCell(cell, from = cell) {
-    table.focus({ preventScroll: true });
-    select(from, cell);
-  }
+  help.textContent = worksheetNavigationHelp + ' · Shift+Enter로 줄바꿈 · Delete/Backspace로 셀 비우기 · 드래그로 범위 선택 · Ctrl+C / Ctrl+V · 우클릭으로 행 삭제 · 열 제목 경계를 드래그해 너비 조절';
   const rowMenu = document.createElement('div');
   rowMenu.className = 'fmea-row-menu';
   rowMenu.setAttribute('popover', 'auto');
@@ -163,7 +175,7 @@ function createFmeaWorksheet(userId, projectData, { derived } = {}) {
 
   function showRowMenu(cell, x, y) {
     if (rowMenu.matches(':popover-open')) rowMenu.hidePopover();
-    selectCell(cell);
+    navigation.focusCell(cell);
     menuCell = cell;
     rowMenu.showPopover();
     rowMenu.style.left = Math.max(4, Math.min(x, window.innerWidth - rowMenu.offsetWidth - 4)) + 'px';
@@ -186,7 +198,7 @@ function createFmeaWorksheet(userId, projectData, { derived } = {}) {
     const remaining = rows.filter((_, rowIndex) => rowIndex !== index);
     if (canSave && !projectData.write('fmea', remaining)) {
       status.textContent = '행 삭제를 프로젝트 초안에 반영하지 못했습니다.';
-      selectCell(menuCell);
+      navigation.focusCell(menuCell);
       return;
     }
     rows = remaining;
@@ -196,89 +208,112 @@ function createFmeaWorksheet(userId, projectData, { derived } = {}) {
         row.cells[col].firstElementChild.setAttribute('aria-label', row.rowIndex + '행 ' + label);
       });
     }
-    anchor = end = null;
     const next = body.rows[Math.min(index, body.rows.length - 1)]?.cells[column];
-    if (next) selectCell(next);
+    if (next) navigation.focusCell(next);
     else add.focus();
     status.textContent = canSave ? (index + 1) + '행을 삭제했습니다.' : (index + 1) + '행을 이 화면에서만 삭제했습니다.';
+    renderSourceReview();
+    updateLegacyImport();
   });
-  body.addEventListener('mousedown', event => {
-    const cell = event.target.closest('td');
-    if (!cell || event.button !== 0) return;
-    const field = cell.firstElementChild;
-    if (field === document.activeElement) return;
-    if (event.target === field && ['SELECT', 'INPUT'].includes(field.tagName) &&
-        event.clientX >= field.getBoundingClientRect().right - 24) return;
-    event.preventDefault();
-    selectCell(cell);
-  });
-  body.addEventListener('mouseover', event => {
-    const cell = event.target.closest('td');
-    if (document.activeElement === table && event.buttons === 1 && anchor && cell && cell !== end) select(anchor, cell);
-  });
-  function editCell(cell) {
-    const field = cell.firstElementChild;
-    if (field.tagName === 'OUTPUT') return;
-    field.focus();
-    if (field.tagName !== 'TEXTAREA') {
-      try { field.showPicker?.(); } catch { /* Focus still permits keyboard editing. */ }
+
+  function sourceFindings() {
+    return projectData.reviewFmeaSources?.(rows) ?? [];
+  }
+
+  function renderSourceReview() {
+    const findings = sourceFindings();
+    sourceReview.hidden = !findings.length;
+    sourceSummary.textContent = `SysML 원본 검토 ${findings.length}행`;
+    sourceList.replaceChildren();
+    for (const finding of findings) {
+      const { index, missing, legacy, changes, topology } = finding;
+      const item = document.createElement('li');
+      const row = rows[index];
+      const label = row.failure || row.function || row.element || row.structure;
+      const heading = document.createElement('strong');
+      heading.textContent = `${index + 1}행${label ? ' · ' + label : ''} · ${missing ? '원본 누락' : legacy ? '기존 값과 원본 비교' : '원본 변경'}`;
+      item.append(heading);
+      if (!missing) {
+        const fields = document.createElement('ul');
+        for (const { key, before, after, worksheet, keep } of changes) {
+          const detail = document.createElement('li');
+          const name = fmeaColumns.find(([field]) => field === key)[1];
+          detail.textContent = `${name} · ${before || '빈 값'} → ${after || '빈 값'}${keep ? ' · 워크시트 값 유지 (' + (worksheet || '빈 값') + ')' : ''}`;
+          fields.append(detail);
+        }
+        const topologyLabels = { owners: '상위 항목', causes: '직접 원인', effects: '직접 영향' };
+        for (const key of topology) {
+          const detail = document.createElement('li');
+          detail.textContent = `${topologyLabels[key]} 참조가 변경되었습니다.`;
+          fields.append(detail);
+        }
+        const refresh = document.createElement('button');
+        refresh.type = 'button';
+        refresh.textContent = legacy ? '기존 입력을 유지하고 원본 기준 저장' : '원본 변경 반영';
+        refresh.addEventListener('click', () => {
+          const update = sourceFindings().find(item => item.index === index)?.update;
+          if (!update || !canSave) return;
+          if (!save(rows.map((row, i) => i === index ? { ...row, ...update } : row))) return;
+          Object.assign(rows[index], update);
+          const tr = body.rows[index];
+          fmeaColumns.forEach(([key], column) => {
+            if (Object.hasOwn(update, key)) tr.cells[column].firstElementChild.value = update[key];
+          });
+          status.textContent = `${index + 1}행의 SysML 원본 기준을 갱신했습니다.`;
+          renderSourceReview();
+          navigation.focusCell(tr.cells[0]);
+        });
+        if (fields.children.length) item.append(fields);
+        item.append(refresh);
+      }
+      sourceList.append(item);
     }
   }
-  body.addEventListener('dblclick', event => {
-    const cell = event.target.closest('td');
-    if (cell) editCell(cell);
-  });
-  body.addEventListener('focusin', event => {
-    const cell = event.target.closest('td');
-    if (cell) select(cell, cell);
-  });
-  table.addEventListener('keydown', event => {
-    if (!end || event.isComposing) return;
-    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-      event.preventDefault();
-      const rect = end.getBoundingClientRect();
-      showRowMenu(end, rect.left, rect.bottom);
-      return;
+  function clearCells(selection) {
+    const replacements = new Map();
+    const controls = [];
+    for (const cells of selection) {
+      const index = cells[0].parentElement.sectionRowIndex;
+      const row = { ...rows[index] };
+      let changed = false;
+      for (const cell of cells) {
+        const [key] = fmeaColumns[cell.cellIndex];
+        const field = cell.firstElementChild;
+        if (fmeaCalculated.has(key) || !field.value) continue;
+        row[key] = '';
+        controls.push(field);
+        changed = true;
+      }
+      if (changed) {
+        calculateFmeaRow(row);
+        replacements.set(index, row);
+      }
     }
-    if (event.target !== table) {
-      if (event.key !== 'Escape' && (event.key !== 'Enter' || event.shiftKey ||
-          event.target.tagName !== 'TEXTAREA')) return;
-      event.preventDefault();
-      selectCell(end);
-      return;
+    if (!replacements.size || !save(rows.map((row, index) => replacements.get(index) ?? row))) return;
+    for (const field of controls) field.value = '';
+    for (const [index, row] of replacements) {
+      Object.assign(rows[index], row);
+      refreshCalculated(body.rows[index], rows[index]);
     }
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      editCell(end);
-      return;
-    }
-    const move = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[event.key];
-    if (!Array.isArray(move) || event.altKey || event.ctrlKey || event.metaKey) return;
-    event.preventDefault();
-    const row = Math.max(0, Math.min(body.rows.length - 1, end.parentElement.sectionRowIndex + move[0]));
-    const col = Math.max(0, Math.min(fmeaColumns.length - 1, end.cellIndex + move[1]));
-    const next = body.rows[row].cells[col];
-    selectCell(next, event.shiftKey ? anchor : next);
-    const left = viewport.scrollLeft;
-    next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    if (col < 4 && viewport.classList.contains('worksheet-freeze')) viewport.scrollLeft = left;
-  });
+    if (sourceReview.open) renderSourceReview();
+  }
   table.addEventListener('copy', event => {
-    if (!anchor || event.target !== table) return;
-    const matrix = Array.from(body.rows, row => Array.from(row.querySelectorAll('.range-selected'),
-      cell => cell.firstElementChild.value)).filter(row => row.length);
+    if (event.target !== table) return;
+    const matrix = navigation.selection().map(row => row.map(cell => cell.firstElementChild.value));
+    if (!matrix.length) return;
     const quote = value => /["\t\r\n]/.test(value) ? '"' + value.replaceAll('"', '""') + '"' : value;
     event.clipboardData.setData('text/plain', matrix.map(row => row.map(quote).join('\t')).join('\r\n'));
     event.preventDefault();
   });
   table.addEventListener('paste', event => {
     const text = event.clipboardData.getData('text/plain');
-    if (!anchor || !text || (event.target !== table &&
+    const first = navigation.selection()[0]?.[0];
+    if (!first || !text || (event.target !== table &&
         (event.target.tagName !== 'TEXTAREA' || !/[\t\n\r]/.test(text)))) return;
     event.preventDefault();
     const matrix = parseFmeaClipboard(text);
-    const top = Math.min(anchor.parentElement.sectionRowIndex, end.parentElement.sectionRowIndex);
-    const left = Math.min(anchor.cellIndex, end.cellIndex);
+    const top = first.parentElement.sectionRowIndex;
+    const left = first.cellIndex;
     const updates = [];
     for (const [i, values] of matrix.entries()) {
       for (const [j, value] of values.entries()) {
@@ -352,9 +387,8 @@ function createFmeaWorksheet(userId, projectData, { derived } = {}) {
       rows[cell.parentElement.sectionRowIndex][key] = field.value;
       save();
     }
-    selectCell(cell);
+    navigation.focusCell(cell);
   });
-  viewport.append(table);
   resizeWorksheetColumns(table, 'weblambda.fmea.widths.' + userId,
     [115, 130, 140, 140, 165, 165, 190, 190, 72, 72, 72, 74, 190, 190, 120, 155, 110, 72, 72, 72, 74, 100], 4);
   const examples = document.createElement('button');
@@ -366,8 +400,74 @@ function createFmeaWorksheet(userId, projectData, { derived } = {}) {
       appendRow(row);
     }
     save();
+    updateLegacyImport();
   });
-  panel.append(add, examples, help, status, viewport, rowMenu);
+  legacyImport.addEventListener('click', () => {
+    if (!canSave || rows.length) return;
+    try {
+      if (copyRows(projectData.read('fmea') ?? []).length) {
+        panel.restoreProjectHistory();
+        status.textContent = '현재 프로젝트의 FMEA에 이미 저장된 행이 있습니다.';
+        return;
+      }
+    } catch {
+      canSave = false;
+      updateLegacyImport();
+      status.textContent = '현재 프로젝트의 FMEA 데이터를 확인하지 못했습니다.';
+      return;
+    }
+    const legacy = readLegacyRows();
+    if (!legacy.length) {
+      updateLegacyImport();
+      status.textContent = '브라우저에서 가져올 이전 FMEA 데이터를 읽을 수 없습니다.';
+      return;
+    }
+    legacy.forEach(calculateFmeaRow);
+    if (!save(legacy)) return;
+    rows = legacy;
+    rows.forEach(appendRow);
+    renderSourceReview();
+    navigation.focusCell(body.rows[0].cells[0]);
+    updateLegacyImport();
+    status.textContent = `이전 FMEA ${rows.length}행을 현재 프로젝트 초안에 가져왔습니다.`;
+  });
+  updateLegacyImport();
+  panel.append(add, examples, legacyImport, help, status, sourceReview, viewport, rowMenu);
+  sourceReview.addEventListener('toggle', () => { if (sourceReview.open) renderSourceReview(); });
+  renderSourceReview();
+  panel.restoreProjectHistory = () => {
+    let restored;
+    try {
+      restored = copyRows(projectData.read('fmea') ?? []);
+    } catch {
+      canSave = false;
+      updateLegacyImport();
+      status.textContent = '작업 기록의 FMEA 데이터를 읽을 수 없습니다.';
+      return;
+    }
+    const cell = navigation.activeCell;
+    const index = cell?.parentElement.sectionRowIndex ?? 0;
+    const column = cell?.cellIndex ?? 0;
+    const source = rows[index]?.sysmlSource;
+    const hadFocus = table.contains(document.activeElement) || rowMenu.contains(document.activeElement);
+    const { scrollLeft, scrollTop } = viewport;
+    if (rowMenu.matches(':popover-open')) rowMenu.hidePopover();
+    rows = restored;
+    canSave = true;
+    body.replaceChildren();
+    rows.forEach(appendRow);
+    renderSourceReview();
+    updateLegacyImport();
+    const linkedIndex = source ? rows.findIndex(row => row.sysmlSource?.modelId === source.modelId &&
+      row.sysmlSource?.nodeId === source.nodeId) : -1;
+    const next = body.rows[linkedIndex >= 0 ? linkedIndex : Math.min(index, rows.length - 1)]?.cells[column];
+    if (next && hadFocus) navigation.focusCell(next);
+    else if (next) navigation.selectCell(next);
+    else if (hadFocus) add.focus({ preventScroll: true });
+    viewport.scrollLeft = scrollLeft;
+    viewport.scrollTop = scrollTop;
+    status.textContent = '프로젝트 작업 기록에서 FMEA를 복원했습니다.';
+  };
   return panel;
 }
 
