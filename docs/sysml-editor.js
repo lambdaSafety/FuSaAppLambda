@@ -513,8 +513,7 @@ function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection, m
     let catalog = FailureRateHandbooks[handbook];
     let selected = catalog.models.find(entry => entry.id === saved?.modelId);
     let category = selected?.category ?? '';
-    let values = { amount: 1, ...saved?.inputs };
-    if (values.thermalCycles) values.thermalCycles = structuredClone(values.thermalCycles);
+    let values = { amount: 1, ...structuredClone(saved?.inputs ?? {}) };
     let referenceSource = saved?.referenceSource ?? '';
     let missionProfile = saved?.missionProfile ?? '';
     const profiles = missionProfiles().profiles;
@@ -545,6 +544,28 @@ function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection, m
       for (const [key, caption] of choices) control.add(new Option(caption, key));
       control.value = value;
       return control;
+    }
+
+    function choicesFor(key, inputs) {
+      const source = selected.choices?.[key];
+      return typeof source === 'function' ? source(inputs) : source;
+    }
+
+    function changeChoice(key, value) {
+      const previous = { ...values };
+      values[key] = value;
+      if (previous[key] !== value) {
+        for (const dependent of selected.clearOnChoice?.[key] ?? []) delete values[dependent];
+      }
+      for (const optionKey of Object.keys(selected.choices)) {
+        if (optionKey === key || values[optionKey] === undefined) continue;
+        const match = entry => entry[0] === values[optionKey];
+        const before = choicesFor(optionKey, previous)?.find(match);
+        const after = choicesFor(optionKey, values)?.find(match);
+        if (!after || before?.[1] !== after[1]) delete values[optionKey];
+      }
+      if (selected.operatingBasis?.(previous) !== selected.operatingBasis?.(values) && Array.isArray(values.operatingCycles))
+        values.operatingCycles = values.operatingCycles.map(row => ({ ...row, ambient: undefined }));
     }
 
     function thermalCycleFields() {
@@ -582,6 +603,129 @@ function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection, m
       }));
       drawRows();
       body.append(group);
+    }
+
+    function operatingCycleFields(kind) {
+      const cycles = values.operatingCycles ??= [{}];
+      const group = sysmlElement('fieldset', 'handbook-thermal-cycles');
+      group.append(sysmlElement('legend', '', '내부 운전 시간 구간'));
+      const basis = selected.operatingBasis?.(values);
+      const configured = typeof selected.operatingFields === 'function' ? selected.operatingFields(values) : selected.operatingFields;
+      const fields = configured ?? (kind === 'tr-duty' ? ['ambient', 'tau'] :
+        ['ambient', 'self', 'tau', ...(kind === 'iec-duty' && selected.voltage ? ['operatingVoltage'] : [])]);
+      const rows = sysmlElement('div');
+
+      function drawRows() {
+        rows.replaceChildren();
+        for (const [index, cycle] of cycles.entries()) {
+          const row = sysmlElement('div', 'sysml-field-pair');
+          for (const key of fields) {
+            const [label, unit] = HandbookMission.rowFields[key];
+            const caption = key === 'ambient' ? (basis === 'case' ? '케이스 온도' : '부품 주변 온도') : label;
+            const wrapper = sysmlElement('label', 'sysml-field', (index + 1) + '. ' + caption + (unit ? ' (' + unit + ')' : ''));
+            const input = sysmlElement('input');
+            if (key === 'lampOn') {
+              input.type = 'checkbox';
+              input.checked = cycle.lampOn === true;
+              cycle.lampOn = input.checked;
+              input.onchange = () => { cycle.lampOn = input.checked; };
+            } else {
+              Object.assign(input, { type: 'number', min: key === 'ambient' ? -273 : 0, step: 'any',
+                required: ['ambient', 'tau', 'power'].includes(key) || (kind !== 'tr-duty' && key === 'self'),
+                value: cycle[key] ?? '' });
+              if (key === 'tau') input.max = 1;
+              input.oninput = () => { cycle[key] = input.value === '' ? undefined : input.valueAsNumber; };
+            }
+            wrapper.append(input);
+            row.append(wrapper);
+          }
+          const remove = sysmlButton('행 삭제', () => { cycles.splice(index, 1); drawRows(); rows.querySelector('input')?.focus(); });
+          remove.disabled = cycles.length === 1;
+          row.append(remove);
+          rows.append(row);
+        }
+      }
+
+      const add = sysmlButton('운전 구간 추가', () => {
+        cycles.push({});
+        drawRows();
+        rows.lastElementChild.querySelector('input').focus();
+      });
+      group.append(rows, add);
+      drawRows();
+      body.append(group);
+    }
+
+    function missionFields(kind) {
+      if (!kind) return;
+      const importedIndex = profiles.findIndex(profile => profile.name === missionProfile);
+      const picker = select('미션 프로파일 가져오기', profiles.map(({ name }, index) => [String(index), name]),
+        kind === 'temperature' ? profileKey : importedIndex < 0 ? '' : String(importedIndex));
+      picker.options[0].text = '직접 입력';
+      picker.required = false;
+      picker.dataset.handbookProfile = '';
+      picker.onchange = () => {
+        const profile = picker.value === '' ? undefined : profiles[Number(picker.value)];
+        if (kind === 'temperature') {
+          clearTemperatureSource();
+          profileKey = picker.value;
+          cycleKey = '';
+        } else {
+          missionProfile = profile?.name ?? '';
+          if (profile) {
+            const imported = HandbookMission.profileRows(profile, kind, selected.operatingBasis?.(values));
+            for (const [key, rows] of Object.entries(imported)) values[key] = rows.length ? rows : [{}];
+            if (kind === 'iec-duty') values.rho ??= .1;
+          } else if (['iec-duty', 'mil-lamp-duty', 'sn-mean-duty'].includes(kind)) {
+            delete values.operatingCycles;
+            delete values.nominalCycle;
+            delete values.rho;
+            delete values.milEquipmentDuty;
+          }
+        }
+        render({ focus: false });
+        (body.querySelector('[data-mission-cycle]') ?? body.querySelector('[data-handbook-profile]'))?.focus();
+      };
+      if (kind === 'temperature' && profileKey !== '') {
+        const profile = profiles[Number(profileKey)];
+        const cycles = profile?.cycles ?? [];
+        const eligible = cycles.flatMap((cycle, index) =>
+          Number.isFinite(cycle.ambient) && Number.isFinite(cycle.self)
+            ? [[String(index), cycle.name || '사이클 ' + (index + 1)]] : []);
+        if (eligible.length) {
+          const cyclePicker = select('내부 운전 사이클', eligible, cycleKey);
+          cyclePicker.dataset.missionCycle = '';
+          cyclePicker.onchange = () => {
+            clearTemperatureSource();
+            cycleKey = cyclePicker.value;
+            if (cycleKey !== '') {
+              const index = Number(cycleKey);
+              const cycle = cycles[index];
+              missionProfile = sourceLabel(profile, cycle, index);
+              values.Theta_ambient = cycle.ambient;
+              values.deltaTheta = cycle.self;
+            }
+            render({ focus: false });
+            body.querySelector('[data-mission-cycle]')?.focus();
+          };
+        } else {
+          next.disabled = true;
+          body.append(sysmlElement('p', '', '이 프로파일에 사용할 수 있는 내부 운전 사이클이 없습니다.'));
+        }
+      }
+      if (kind === 'iec-duty' && Array.isArray(values.operatingCycles)) {
+        body.append(sysmlElement('p', '', '각 운전 구간의 FIT를 시간 비율로 가중합니다. 남은 시간은 휴면입니다. 정상 스트레스 행과 휴면 고장률 비를 지정하세요. 전압은 구간별로 지정하거나 공통값을 사용합니다.'));
+      }
+      if (kind === 'mil-lamp-duty' && Array.isArray(values.operatingCycles)) body.append(sysmlElement('p', '',
+        '램프가 실제로 점등된 구간을 표시하고, 전체 달력 시간 대비 장비 가동 비율을 입력하세요. 두 시간 값의 기준 기간을 같게 사용하세요.'));
+      if (kind === 'sn-mean-duty' && Array.isArray(values.operatingCycles)) body.append(sysmlElement('p', '',
+        '운전 시간 비율로 평균 소자 온도를 계산하여 온도 보정에 사용합니다. 휴면 시간은 이 연속 운전 모델의 평균에 포함되지 않습니다.'));
+      if (kind.startsWith('tr-')) body.append(sysmlElement('p', '', '프로파일의 연간 횟수와 휴면 단계의 외기 진폭을 가져옵니다. On/Off 단계의 온도 진폭은 부품별 수식에 맞춰 입력하세요.'));
+      if (missionProfile) {
+        const context = sysmlElement('p', 'handbook-context', '가져온 프로파일 · ' + missionProfile);
+        context.dataset.temperatureSource = '';
+        body.append(context);
+      }
     }
 
     function render({ focus = true } = {}) {
@@ -641,12 +785,13 @@ function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection, m
         }
       } else if (step === 1) {
         body.append(sysmlElement('p', 'handbook-context', selected.label + ' · ' + selected.section));
-        if (!selected.formula) {
+        if (!selected.formula || selected.referenceInput) {
           body.append(sysmlElement('p', '', '선택한 부품의 기준 조건에 해당하는 제조사 또는 현장 데이터를 FIT로 입력하세요.'));
         } else if (selected.baseFit !== undefined) {
           body.append(sysmlElement('p', '', '원문 표의 기준 고장률 · ' + Number(selected.baseFit.toPrecision(8)) + ' FIT'));
         }
         if (selected.note) body.append(sysmlElement('p', '', selected.note));
+        if (selected.profileNote) body.append(sysmlElement('p', '', selected.profileNote));
         const referenceLoad = selected.voltageTable ? ' · 정격 전압' :
           selected.voltage ? ' · 정격 전압의 ' + selected.voltage[0] * 100 + '%' :
           selected.Theta_ref === 40 ? '' : ' · 주변 40 °C에서 정격 전력의 50%';
@@ -656,67 +801,30 @@ function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection, m
           '자체 발열 온도 상승에는 부품 주변에서 접합부까지의 온도 차이를 입력하세요 (식 15).'));
         if (selected.voltageTable) body.append(sysmlElement('p', '',
           '제조사 허용 범위 안에서 표 61에 있는 전압비를 선택하세요. 적용 시간은 점등 시간입니다.'));
-        if (!selected.formula) {
+        if (!selected.formula || selected.referenceInput) {
           const source = field('기준 고장률 출처', sysmlElement('input'));
           Object.assign(source, { required: true, maxLength: limits.maxTextLength, value: referenceSource,
             placeholder: '데이터 문서 또는 현장 데이터 식별자' });
           source.oninput = () => { referenceSource = source.value; };
         }
-        let profilePicker;
-        let cyclePicker;
-        if (selected.temperature) {
-          profilePicker = select('미션 프로파일', profiles.map(({ name }, index) => [String(index), name]), profileKey);
-          profilePicker.options[0].text = '온도 직접 입력';
-          profilePicker.required = false;
-          profilePicker.onchange = () => {
-            clearTemperatureSource();
-            profileKey = profilePicker.value;
-            cycleKey = '';
-            render({ focus: false });
-            (body.querySelector('[data-mission-cycle]') ?? body.querySelector('select')).focus();
-          };
-          const profile = profileKey === '' ? undefined : profiles[Number(profileKey)];
-          if (profile) {
-            const cycles = profile.cycles ?? [];
-            const choices = cycles.flatMap((cycle, index) =>
-              Number.isFinite(cycle.ambient) && Number.isFinite(cycle.self)
-                ? [[String(index), cycle.name || '사이클 ' + (index + 1)]] : []);
-            if (choices.length) {
-              cyclePicker = select('내부 운전 사이클', choices, cycleKey);
-              cyclePicker.dataset.missionCycle = '';
-              cyclePicker.onchange = () => {
-                clearTemperatureSource();
-                cycleKey = cyclePicker.value;
-                if (cycleKey !== '') {
-                  const index = Number(cycleKey);
-                  const cycle = cycles[index];
-                  missionProfile = sourceLabel(profile, cycle, index);
-                  values.Theta_ambient = cycle.ambient;
-                  values.deltaTheta = cycle.self;
-                }
-                render({ focus: false });
-                body.querySelector('[data-mission-cycle]').focus();
-              };
-              const note = sysmlElement('p', '', '선택한 사이클의 주변 온도와 자체 온도 상승을 계산에 사용합니다.');
-              note.dataset.missionNote = '';
-              body.append(note);
-            } else {
-              next.disabled = true;
-              body.append(sysmlElement('p', '', '이 프로파일에 사용할 수 있는 내부 운전 사이클이 없습니다.'));
-            }
-          }
-        }
-        if (missionProfile) {
-          const temperatureSource = sysmlElement('p', 'handbook-context', '온도 출처 · ' + missionProfile);
-          temperatureSource.dataset.temperatureSource = '';
-          body.append(temperatureSource);
-        }
-        for (const key of catalog.inputKeys(selected)) {
-          const [label, unit, min] = catalog.fields[key];
-          if (selected.choices?.[key]) {
-            const option = select(label, selected.choices[key].map(([id, caption]) => [String(id), caption]),
+        const kind = HandbookMission.profileKind(selected, values);
+        missionFields(kind);
+        const modelFields = catalog.fieldsFor?.(selected) ?? catalog.fields;
+        for (const key of catalog.inputKeys(selected, values)) {
+          const [label, unit, min] = modelFields[key];
+          const choices = choicesFor(key, values);
+          if (choices) {
+            const option = select(label, choices.map(([id, caption]) => [String(id), caption]),
               String(values[key] ?? ''));
-            option.onchange = () => { values[key] = option.value === '' ? undefined : Number(option.value); };
+            option.dataset.catalogOption = key;
+            option.onchange = () => {
+              changeChoice(key, option.value === '' ? undefined : Number(option.value));
+              if (typeof selected.inputKeys === 'function' || typeof selected.profileKind === 'function' ||
+                  Object.values(selected.choices).some(choice => typeof choice === 'function')) {
+                render({ focus: false });
+                body.querySelector('[data-catalog-option="' + key + '"]')?.focus();
+              }
+            };
             continue;
           }
           if (key === 'electricalEnvironment') {
@@ -740,19 +848,20 @@ function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection, m
               missionProfile = '';
               profileKey = '';
               cycleKey = '';
-              profilePicker.value = '';
-              cyclePicker?.closest('label').remove();
-              body.querySelector('[data-mission-note]')?.remove();
+              body.querySelector('[data-handbook-profile]').value = '';
+              body.querySelector('[data-mission-cycle]')?.closest('label').remove();
               body.querySelector('[data-temperature-source]')?.remove();
             }
           };
         }
-        if (selected.cyclingCoefficient) thermalCycleFields();
+        if (['tr-duty', 'temperature-duty'].includes(kind) ||
+            (['iec-duty', 'mil-lamp-duty', 'sn-mean-duty'].includes(kind) && Array.isArray(values.operatingCycles))) operatingCycleFields(kind);
+        if (kind === 'tr-duty' || kind === 'tr-cycling') thermalCycleFields();
       } else {
         body.append(sysmlElement('p', 'handbook-context', selected.category + ' › ' + selected.label));
         const format = value => String(Number(value.toPrecision(8)));
         body.append(sysmlElement('strong', 'handbook-result', format(result.fit) + ' FIT'));
-        const formula = selected.formula ?? (selected.voltageTable ? 'λ = λ_ref × π_U × amount' :
+        const formula = result.formula ?? selected.formula ?? (selected.voltageTable ? 'λ = λ_ref × π_U × amount' :
           selected.voltage ? 'λ = λ_ref × π_T × π_U × amount' : 'λ = λ_ref × π_T × amount');
         body.append(sysmlElement('p', '', formula));
         const rows = [
@@ -760,20 +869,27 @@ function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection, m
             (selected.formula ? '' : selected.voltageTable ? ' · 식 (36)' : ' · ' + (result.pi_T_source ?? '식 (6)') + (selected.voltage ? ', 식 (3)' : '') +
               (selected.equation ? ', (' + selected.equation + ')' : ''))],
           ['기준 고장률 출처', referenceSource],
+          ...(result.source ? [['미션 프로파일 수식 근거', result.source]] : []),
           ...((result.baseFit ?? selected.baseFit) === undefined ? [] :
             [['기준 고장률', format(result.baseFit ?? selected.baseFit) + ' FIT']]),
-          ...(missionProfile ? [['온도 출처', missionProfile]] : []),
+          ...(missionProfile ? [['가져온 미션 프로파일', missionProfile]] : []),
           ...Object.entries(result.inputs).flatMap(([key, value]) => {
-            if (selected.choices?.[key]) return [[catalog.fields[key][0], selected.choices[key].find(([id]) => id === value)[1]]];
+            const fields = catalog.fieldsFor?.(selected) ?? catalog.fields;
+            const choices = choicesFor(key, result.inputs);
+            if (choices) return [[fields[key][0], choices.find(([id]) => id === value)?.[1] ?? String(value)]];
+            if (key === 'operatingCycles') return value.map((row, index) =>
+              ['운전 구간 ' + (index + 1), Object.entries(row).filter(([, entry]) => Number.isFinite(entry) || typeof entry === 'boolean')
+                .map(([name, entry]) => (HandbookMission.rowFields[name]?.[0] ?? name) + ' ' +
+                  (typeof entry === 'boolean' ? entry ? '예' : '아니요' : entry)).join(' · ')]);
             if (key === 'thermalCycles') return value.map(({ annualCycles, deltaT }, index) =>
               ['열 사이클 ' + (index + 1), annualCycles + ' 회/년 · ΔT ' + deltaT + ' °C']);
             if (key === 'electricalEnvironment') return [['전기 환경', catalog.electricalEnvironments.find(([id]) => id === value)[1]]];
             if (key === 'voltageRatio') return [['U_op / U_rat', value === 0.7 ? '≤ 0.70' : value.toFixed(2)]];
-            return [[key, value + ' ' + catalog.fields[key][1]]];
+            return [[key, value + ' ' + (fields[key]?.[1] ?? '')]];
           }),
           ...(selected.Theta_ref === undefined ? [] : [['Θ_ref', selected.Theta_ref + ' °C']])
         ];
-        if (selected.temperature) rows.push(['Θ_op', result.Theta_op + ' °C'],
+        if (selected.temperature && Number.isFinite(result.Theta_op)) rows.push(['Θ_op', result.Theta_op + ' °C'],
           ['A / Ea1 / Ea2', selected.temperature.map(value => value ?? '—').join(' / ')], ['π_T', format(result.pi_T)]);
         if (selected.voltageTable) rows.push(['π_U', format(result.pi_U)]);
         if (result.factors) rows.push(...result.factors.map(([label, value]) => [label, format(value)]));
@@ -781,7 +897,7 @@ function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection, m
           ['열 사이클 항 Σ', format(result.cyclingSum)], ['열 사이클 보정계수', format(result.multiplier)]);
         if (selected.pi_I !== undefined) rows.push(['π_I', String(selected.pi_I)]);
         if (result.eosFit !== undefined) rows.push(['λ_EOS', format(result.eosFit) + ' FIT']);
-        if (selected.voltage) rows.push(['U_ref', format(result.U_ref) + ' V'],
+        if (selected.voltage && Number.isFinite(result.U_ref)) rows.push(['U_ref', format(result.U_ref) + ' V'],
           ['C_2 / C_3', selected.voltage.slice(1).join(' / ')], ['π_U', format(result.pi_U)]);
         const details = sysmlElement('dl', 'handbook-details');
         for (const [label, value] of rows) details.append(sysmlElement('dt', '', label), sysmlElement('dd', '', value));
@@ -815,7 +931,7 @@ function createSysmlEditor({ edit, renameModel, removeModel, refreshSelection, m
       } else if (step === 1) {
         referenceSource = referenceSource.trim();
         try {
-          if (selected.formula) referenceSource = selected.section;
+          if (selected.formula && !selected.referenceInput) referenceSource = selected.section;
           if (!referenceSource) throw new Error('기준 고장률 출처를 입력하세요.');
           result = catalog.calculate(selected.id, values);
           step++;

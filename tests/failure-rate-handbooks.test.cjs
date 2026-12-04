@@ -5,7 +5,7 @@ const sysml = require('../docs/sysml-model.js');
 
 test('SN 29500 uses table FIT and temperature correction for thirteen models', () => {
   const sn = catalogs['SN 29500'];
-  assert.equal(sn.models.length, 13);
+  assert.equal(sn.models.filter(model => model.temperature).length, 13);
   const values = { Theta_ambient: 40, deltaTheta: 15, Theta_max: 125, amount: 2 };
   assert.equal(sn.calculate('metal-film', values).fit, 0.4);
   const elevated = sn.calculate('metal-film', { ...values, deltaTheta: 40 });
@@ -37,7 +37,7 @@ test('MIL connection predictions convert failures per million hours to FIT and s
 test('MIL selects compatible table factors and applies analytic base-rate equations', () => {
   const mil = catalogs['MIL-HDBK-217F Notice 2'];
   let count = 0;
-  for (const model of mil.models) {
+  for (const model of mil.models.filter(model => /^§(?:17|18|19|20|21|22|23)\./.test(model.section))) {
     const combinations = Object.entries(model.choices ?? {}).reduce((active, [key, options]) =>
       active.flatMap(inputs => options.map(([id]) => ({ ...inputs, [key]: id }))), [{}]);
     for (const inputs of combinations) {
@@ -63,7 +63,7 @@ test('MIL selects compatible table factors and applies analytic base-rate equati
 
 test('IEC/TR 62380 §§17–19 calculate base, EOS and multi-phase cycling terms', () => {
   const tr = catalogs['IEC/TR 62380:2004'];
-  assert.equal(tr.models.length, 19);
+  assert.equal(tr.models.filter(model => /^§(?:17|18|19)\./.test(model.section)).length, 19);
   assert.equal(tr.calculate('li-ion', { amount: 2 }).fit, 300);
   assert.equal(tr.calculate('ptc', { electricalEnvironment: 4, amount: 2 }).fit, 210);
   assert.equal(tr.calculate('fuse', { amount: 2 }).fit, 20);

@@ -1,5 +1,10 @@
 const FailureRateHandbooks = (() => {
   const iec = typeof module !== 'undefined' && module.exports ? require('./iec-61709.js') : Iec61709;
+  const mission = typeof module !== 'undefined' && module.exports ? require('./handbook-mission.js') : HandbookMission;
+  const iecRelays = typeof module !== 'undefined' && module.exports ? require('./iec-61709-relays.js') : Iec61709RelayModels;
+  const snExtra = typeof module !== 'undefined' && module.exports ? require('./sn-29500-models.js') : Sn29500Models;
+  const trExtra = typeof module !== 'undefined' && module.exports ? require('./iec-62380-models.js') : Iec62380Models;
+  const milExtra = typeof module !== 'undefined' && module.exports ? require('./mil-217f-models.js') : Mil217fModels;
   const snResistors = 'Resistors';
   const snInductors = 'Inductors, Transformers';
   const connections = 'Connections';
@@ -54,7 +59,7 @@ const FailureRateHandbooks = (() => {
   ].map(([id, category, label, baseFit, Theta_ref]) => ({
     id, category, label, baseFit, Theta_ref,
     section: 'SN 29500-4:2004-03 · Tables ' + (category === snResistors ? '2' : '3') + ', 7–8 · (4.2), (4.5)',
-    temperature: category === snResistors ? [0.873, 0.16, 0.44] : [0.996, 0.06, 1.13],
+    temperature: category === snResistors ? [0.873, 0.16, 0.44] : [0.996, 0.06, 1.13], profileKind: 'sn-mean-duty',
     formula: 'λ = λ_ref × π_T × amount'
   }));
   const milModels = [
@@ -105,6 +110,7 @@ const FailureRateHandbooks = (() => {
     ['miniature-lamp', 'Lamps, Incandescent, Miniature, Tungsten-Filament', null]
   ], {
     formula: 'λ_b = 0.074 × V_r^1.29 (failures / 10⁶ h); λ = λ_b × π_U × π_A × π_E × amount',
+    profileKind: 'mil-lamp-duty', operatingFields: ['tau', 'lampOn'],
     numeric: ['U_rat', 'milUtilization'], baseRate: ({ U_rat }) => .074 * U_rat ** 1.29,
     choices: { milApplication: acDc, milEnvironment: environments([1, 2, 3, 3, 4, 4, 4, 5, 6, 5, .7, 4, 6, 27]) }
   });
@@ -151,6 +157,7 @@ const FailureRateHandbooks = (() => {
     milApplication: ['전원 방식', '', 0], milFunction: ['계기 기능', '', 0],
     frequencyMHz: ['발진 주파수', 'MHz', Number.MIN_VALUE],
     milUtilization: ['장비 가동 시간 대비 점등 시간 비율', '', 0],
+    milEquipmentDuty: ['전체 달력 시간 대비 장비 가동 비율', '0–1', Number.MIN_VALUE],
     fiberKm: ['단일 광섬유 길이', 'km', Number.MIN_VALUE] };
 
   function tableCatalog(label, models, inputKeys, factor) {
@@ -161,7 +168,16 @@ const FailureRateHandbooks = (() => {
         const model = models.find(entry => entry.id === id);
         if (!model) throw Error('계산 모델을 선택하세요.');
         const inputs = {};
-        const keys = inputKeys(model);
+        const keys = inputKeys(model, values);
+        let mean;
+        if (model.profileKind === 'sn-mean-duty' && Array.isArray(values?.operatingCycles)) {
+          const profile = mission.snMeanTemperature(values.operatingCycles, values.Theta_max);
+          inputs.operatingCycles = profile.operatingCycles;
+          mean = profile.mean;
+        }
+        if (model.profileKind === 'mil-lamp-duty' && Array.isArray(values?.operatingCycles)) {
+          Object.assign(inputs, mission.lampDuty(values.operatingCycles, values.milEquipmentDuty));
+        }
         // Preserve previously saved connections that used a manually entered factor.
         if (model.category === connections && values?.milEnvironment === undefined && values?.pi_E !== undefined)
           keys[keys.indexOf('milEnvironment')] = 'pi_E';
@@ -181,7 +197,8 @@ const FailureRateHandbooks = (() => {
           });
         }
         if (!Number.isSafeInteger(inputs.amount)) throw Error('소자 수는 양의 정수로 입력하세요.');
-        const factors = factor(model, inputs);
+        const factors = factor(model, mean === undefined ? inputs : { ...inputs, Theta_ambient: mean, deltaTheta: 0 });
+        if (mean !== undefined) factors.factors = [['평균 운전 소자 온도 (°C)', mean]];
         const baseFit = factors.baseFit ?? model.baseFit;
         const fit = (baseFit * factors.multiplier + (factors.addition ?? 0)) * inputs.amount;
         if (!Number.isFinite(fit) || !Number.isFinite(factors.multiplier) || factors.multiplier <= 0)
@@ -191,7 +208,8 @@ const FailureRateHandbooks = (() => {
     };
   }
 
-  const sn = tableCatalog('SN 29500', snModels, () => ['Theta_ambient', 'deltaTheta', 'Theta_max', 'amount'],
+  const sn = tableCatalog('SN 29500', snModels, (_model, values) => [
+    ...(Array.isArray(values?.operatingCycles) ? [] : ['Theta_ambient', 'deltaTheta']), 'Theta_max', 'amount'],
     (model, { Theta_ambient, deltaTheta, Theta_max }) => {
       const Theta_op = Theta_ambient + deltaTheta;
       if (Theta_ambient <= -273 || Math.max(Theta_op, model.Theta_ref) > Theta_max)
@@ -205,7 +223,8 @@ const FailureRateHandbooks = (() => {
       return { Theta_op, pi_T, multiplier: pi_T };
     });
   const mil = tableCatalog('MIL-HDBK-217F Notice 2', milModels,
-    model => [...Object.keys(model.choices ?? {}), ...(model.numeric ?? []), 'amount'],
+    (model, values) => [...Object.keys(model.choices ?? {}), ...(model.numeric ?? []).map(key =>
+      key === 'milUtilization' && Array.isArray(values?.operatingCycles) ? 'milEquipmentDuty' : key), 'amount'],
     (model, inputs) => {
       const factors = [];
       let multiplier = inputs.pi_E ?? inputs.fiberKm ?? 1;
@@ -216,12 +235,12 @@ const FailureRateHandbooks = (() => {
         factors.push([fields[key][0] + ' 계수', option[2]]);
         multiplier *= option[2];
       }
-      if (inputs.milUtilization !== undefined) {
-        const ratio = inputs.milUtilization;
+      if (inputs.milUtilization !== undefined || inputs.utilization !== undefined) {
+        const ratio = inputs.utilization ?? inputs.milUtilization;
         if (ratio > 1 || inputs.U_rat <= 0) throw Error('점등 비율은 0–1, 정격 전압은 양수로 입력하세요.');
         const pi_U = ratio < .10 ? .10 : ratio <= .90 ? .72 : 1;
         multiplier *= pi_U;
-        factors.push(['π_U', pi_U]);
+        factors.push(['가동 시간 대비 점등 비율', ratio], ['π_U', pi_U]);
       }
       return { multiplier, factors, ...(model.baseRate ? { baseFit: model.baseRate(inputs) * 1000 } : {}) };
     });
@@ -245,11 +264,54 @@ const FailureRateHandbooks = (() => {
     });
   tr.electricalEnvironments = electricalEnvironments;
 
+  const iecCatalog = {
+    ...iec, label: 'IEC 61709:2017',
+    models: iec.models.map(model => model.temperature ? { ...model, profileKind: 'iec-duty' } : model),
+    fields: { ...iec.fields, nominalCycle: ['정상 스트레스 행 번호', '행', 1],
+      rho: ['휴면 고장률 / 정상 고장률', '0–1', 0] },
+    inputKeys(model, values) {
+      const keys = iec.inputKeys(model);
+      return model.profileKind === 'iec-duty' && Array.isArray(values?.operatingCycles)
+        ? [...keys.filter(key => !['Theta_ambient', 'deltaTheta'].includes(key)), 'nominalCycle', 'rho'] : keys;
+    },
+    calculate(id, values) {
+      const model = this.models.find(entry => entry.id === id);
+      if (model?.profileKind === 'iec-duty' && Array.isArray(values?.operatingCycles))
+        return mission.calculateIecDuty(iec, model, values);
+      return iec.calculate(id, values);
+    }
+  };
+
+  function extend(catalog, extraModels) {
+    const extra = new Map(extraModels.map(model => [model.id, model]));
+    const categories = new Map(catalog.categories.map(category => [category.label, category]));
+    for (const model of extraModels) if (!categories.has(model.category)) categories.set(model.category, { label: model.category });
+    return {
+      ...catalog,
+      categories: [...categories.values()],
+      models: [...catalog.models.filter(model => !extra.has(model.id)), ...extraModels],
+      fieldsFor: model => ({ ...catalog.fields, ...model.fields }),
+      inputKeys(model, values) {
+        const keys = typeof model.inputKeys === 'function' ? model.inputKeys(values ?? {}) :
+          model.inputKeys ?? catalog.inputKeys(model, values);
+        return extra.has(model.id) && model.profileKind === 'iec-duty' && Array.isArray(values?.operatingCycles)
+          ? [...keys.filter(key => !['Theta_ambient', 'deltaTheta'].includes(key)), 'nominalCycle', 'rho'] : keys;
+      },
+      calculate(id, values) {
+        const model = extra.get(id);
+        if (!model) return catalog.calculate(id, values);
+        if (model.profileKind === 'iec-duty' && Array.isArray(values?.operatingCycles))
+          return mission.calculateIecDuty({ calculate: (_id, inputs) => model.calculate(inputs) }, model, values);
+        return model.calculate(values ?? {});
+      }
+    };
+  }
+
   return Object.freeze({
-    'IEC 61709:2017': { ...iec, label: 'IEC 61709:2017' },
-    'SN 29500': sn,
-    'IEC/TR 62380:2004': tr,
-    'MIL-HDBK-217F Notice 2': mil
+    'IEC 61709:2017': extend(iecCatalog, iecRelays),
+    'SN 29500': extend(sn, snExtra),
+    'IEC/TR 62380:2004': extend(tr, trExtra),
+    'MIL-HDBK-217F Notice 2': extend(mil, milExtra)
   });
 })();
 

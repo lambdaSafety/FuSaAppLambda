@@ -595,6 +595,25 @@
   display: none;
 }
 
+.handbook-thermal-cycles {
+  display: grid;
+  gap: .5rem;
+  min-width: 0;
+  padding: .65rem;
+  border: 1px solid #b7cbd2;
+  border-radius: .35rem;
+}
+
+.handbook-thermal-cycles legend { font-weight: 650; }
+.handbook-thermal-cycles > div { display: grid; gap: .5rem; }
+.handbook-thermal-cycles .sysml-field-pair {
+  align-items: end;
+  padding: .45rem .5rem;
+  border: 1px solid #dce8ec;
+  border-radius: .3rem;
+}
+.handbook-thermal-cycles button { justify-self: start; }
+
 .failure-relations-row {
   display: grid;
   gap: .35rem;
